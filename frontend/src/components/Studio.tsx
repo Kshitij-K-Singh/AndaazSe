@@ -1,0 +1,380 @@
+import { useEffect, useState, useRef } from "react";
+import { Tabs, Tooltip } from "radix-ui";
+import { motion } from "framer-motion";
+import { Minus, Plus, Timer as Clock, UsersRound } from "lucide-react";
+import { stamp, type Ready, type Seek, type Timer } from "../api/types";
+import { describe, preview, scale } from "../api/client";
+import { Decoder, Frame } from "./Decoder";
+import { useTimers } from "./Timers";
+import { Copilot } from "./Copilot";
+
+function Steps({
+  data,
+  time,
+  seek,
+  start,
+}: {
+  data: Ready;
+  time: number;
+  seek: Seek;
+  start: (timer: Timer) => void;
+}) {
+  return (
+    <div className="stack">
+      {data.structured_recipe.steps.map((s) => {
+        const cp = s.sensory_checkpoint;
+        return (
+          <article
+            key={s.step_number}
+            className={
+              "paper step " +
+              (time >= s.start_sec && time < s.end_sec ? "current" : "")
+            }
+          >
+            <div className="flex items-center flex-wrap gap-3">
+              <span className="step-no mono">
+                {String(s.step_number).padStart(2, "0")}
+              </span>
+              <h3>{s.title}</h3>
+              <button
+                className="chip ml-auto"
+                onClick={() => seek(s.start_sec)}
+              >
+                {stamp(s.start_sec)} – {stamp(s.end_sec)}
+              </button>
+            </div>
+            <p>{s.instruction}</p>
+            {s.duration_timer_sec && (
+              <button
+                className="outline"
+                onClick={() =>
+                  start({
+                    label: s.timer_label || s.title,
+                    seconds: s.duration_timer_sec!,
+                  })
+                }
+              >
+                <Clock />
+                Start timer · {stamp(s.duration_timer_sec)}
+              </button>
+            )}
+            {s.warning_tip && <p className="warning">{s.warning_tip}</p>}
+            {cp && (
+              <div className="checkpoint">
+                <Frame
+                  url={data.frame_urls_map[cp.frame_id]}
+                  time={cp.timestamp_sec}
+                  quote={cp.checkpoint_name}
+                  observation={cp.visual_cue}
+                  seek={seek}
+                />
+                <div>
+                  <span className={"micro " + cp.heat_level}>
+                    {cp.heat_level === "medium" ? "med" : cp.heat_level} heat
+                  </span>
+                  <p>
+                    {cp.visual_cue} {cp.texture_or_aroma_cue}
+                  </p>
+                </div>
+              </div>
+            )}
+          </article>
+        );
+      })}
+    </div>
+  );
+}
+
+function Ingredients({
+  data,
+  seek,
+  onServings,
+}: {
+  data: Ready;
+  seek: Seek;
+  onServings: (n: number) => void;
+}) {
+  const recipe = data.structured_recipe;
+  const [n, change] = useState(recipe.base_servings);
+  const [items, setItems] = useState(recipe.ingredients);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    const ctrl = new AbortController();
+    setError("");
+    if (n === recipe.base_servings) {
+      setItems(recipe.ingredients);
+      onServings(n);
+      setBusy(false);
+      return;
+    }
+    setBusy(true);
+    scale(data.recipe_id, n, ctrl.signal)
+      .then((rows) => {
+        if (!ctrl.signal.aborted) {
+          setItems(rows);
+          onServings(n);
+        }
+      })
+      .catch((e) => {
+        if (!ctrl.signal.aborted) setError(describe(e));
+      })
+      .finally(() => {
+        if (!ctrl.signal.aborted) setBusy(false);
+      });
+    return () => ctrl.abort();
+  }, [data, recipe, n, onServings]);
+  return (
+    <div className="paper ingredients">
+      <div className="flex items-center gap-2">
+        <UsersRound />
+        <h3>Servings</h3>
+        <div className="stepper ml-auto">
+          <button
+            disabled={n <= 1}
+            aria-label="Decrease servings"
+            onClick={() => change(n - 1)}
+          >
+            <Minus />
+          </button>
+          <span className="mono">{n}</span>
+          <button aria-label="Increase servings" onClick={() => change(n + 1)}>
+            <Plus />
+          </button>
+        </div>
+      </div>
+      {error && (
+        <div role="alert" className="alert">
+          {error}{" "}
+          <button onClick={() => change(recipe.base_servings)}>
+            Reset servings
+          </button>
+        </div>
+      )}
+      <ul aria-busy={busy} className={busy ? "opacity-50" : ""}>
+        {items.map((i, index) => (
+          <li key={index}>
+            <label>
+              <input type="checkbox" />
+              <span>{i.name}</span>
+            </label>
+            {i.note && (
+              <span className="micro">
+                {i.note === "taste and adjust" ? "Taste & adjust" : i.note}
+              </span>
+            )}
+            {(i.is_vague_estimate || i.quantity_source) && (
+              <button className="chip" onClick={() => seek(i.timestamp_sec)}>
+                {i.quantity_source === "unknown"
+                  ? "Check video"
+                  : i.quantity_source === "spoken"
+                    ? "Spoken"
+                    : "Visual est."}{" "}
+                · {stamp(i.timestamp_sec)}
+              </button>
+            )}
+            <span className="mono ml-auto">
+              {!busy && !error
+                ? i.quantity_source === "unknown"
+                  ? "Confirm amount"
+                  : i.display_amount
+                : "—"}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function Rail({
+  data,
+  duration,
+  time,
+  seek,
+}: {
+  data: Ready;
+  duration: number;
+  time: number;
+  seek: Seek;
+}) {
+  const recipe = data.structured_recipe;
+  const events = [
+    ...recipe.vague_cue_resolutions.map((c) => ({
+      ...c,
+      label: c.spoken_cue,
+      kind: "cue",
+    })),
+    ...recipe.steps.flatMap((s) =>
+      s.sensory_checkpoint
+        ? [
+            {
+              ...s.sensory_checkpoint,
+              label: s.sensory_checkpoint.visual_cue,
+              kind: "check",
+            },
+          ]
+        : [],
+    ),
+  ];
+  const pos = (t: number) => Math.min(100, (t / duration) * 100) + "%";
+  return (
+    <Tooltip.Provider delayDuration={120}>
+      <div className="rail" aria-label="Video markers">
+        <div className="rail-base">
+          <div style={{ width: pos(time) }} />
+        </div>
+        {events.map((e, i) => (
+          <Tooltip.Root key={i}>
+            <Tooltip.Trigger
+              className={"tick " + e.kind}
+              style={{ left: pos(e.timestamp_sec) }}
+              aria-label={stamp(e.timestamp_sec) + " " + e.label}
+              onClick={() => seek(e.timestamp_sec)}
+            />
+            <Tooltip.Portal>
+              <Tooltip.Content
+                sideOffset={6}
+                className="tip"
+                collisionPadding={10}
+              >
+                {data.frame_urls_map[e.frame_id] && (
+                  <img src={data.frame_urls_map[e.frame_id]} alt="" />
+                )}
+                <span className="mono">{stamp(e.timestamp_sec)}</span> {e.label}
+              </Tooltip.Content>
+            </Tooltip.Portal>
+          </Tooltip.Root>
+        ))}
+      </div>
+      <div className="legend">
+        <span className="mono">
+          {stamp(time)} / {stamp(duration)}
+        </span>
+        <span className="ml-auto">Spoken cue</span>
+        <span>Checkpoint</span>
+      </div>
+    </Tooltip.Provider>
+  );
+}
+const tabs = ["Andaaz Se Decoder", "Steps & Checkpoints", "Ingredients"];
+export function Studio({
+  data,
+  open,
+  setOpen,
+  onServings,
+}: {
+  data: Ready;
+  open: boolean;
+  setOpen: (v: boolean) => void;
+  onServings: (n: number) => void;
+}) {
+  const recipe = data.structured_recipe;
+  const video = useRef<HTMLVideoElement>(null);
+  const [time, setTime] = useState(0),
+    [duration, setDuration] = useState(0),
+    [failed, setFailed] = useState(false);
+  const [tab, select] = useState(tabs[0]);
+  const { start, dock } = useTimers();
+  function seek(t: number) {
+    if (video.current) video.current.currentTime = t;
+    setTime(t);
+  }
+  const current = recipe.steps.find(
+    (s) => time >= s.start_sec && time < s.end_sec,
+  )?.step_number;
+  return (
+    <main className="studio">
+      <h1 className="mobile-name">{recipe.dish_name}</h1>
+      <aside>
+        <div className="media">
+          <video
+            controls
+            playsInline
+            preload="metadata"
+            ref={video}
+            src={data.video_playback_url}
+            poster={preview ? data.frame_urls_map["30"] : undefined}
+            onError={() => setFailed(true)}
+            onDurationChange={(e) => {
+              if (Number.isFinite(e.currentTarget.duration))
+                setDuration(e.currentTarget.duration);
+            }}
+            onTimeUpdate={(e) => setTime(e.currentTarget.currentTime)}
+          />
+          {failed && (
+            <p role="alert" className="alert">
+              {preview ? (
+                "Local video unavailable. Check gajarkahalwa.mp4 in the project root and restart the preview."
+              ) : (
+                <>
+                  Video unavailable.{" "}
+                  <button onClick={() => location.reload()}>
+                    Refresh video link
+                  </button>
+                </>
+              )}
+            </p>
+          )}
+          <Rail
+            data={data}
+            time={time}
+            duration={duration || recipe.steps.at(-1)?.end_sec || 1}
+            seek={seek}
+          />
+        </div>
+        <div className="chapters">
+          {data.clip_start_seconds?.map((t, i) => (
+            <button key={i} className="chip" onClick={() => seek(t)}>
+              Clip {i + 1} · {stamp(t)}
+            </button>
+          ))}
+        </div>
+        {dock}
+        {preview && (
+          <p className="sample-note">
+            Local sample · Kabita’s Kitchen video · Manually annotated
+          </p>
+        )}
+      </aside>
+      <Tabs.Root value={tab} onValueChange={select} className="workspace">
+        <Tabs.List aria-label="Recipe sections" className="tabs">
+          {tabs.map((label) => (
+            <Tabs.Trigger key={label} value={label}>
+              {label}
+              {tab === label && (
+                <motion.span
+                  layoutId="studio-tab-indicator"
+                  transition={{ type: "spring", stiffness: 400, damping: 35 }}
+                />
+              )}
+            </Tabs.Trigger>
+          ))}
+        </Tabs.List>
+        <Tabs.Content value={tabs[0]}>
+          <Decoder
+            cues={recipe.vague_cue_resolutions}
+            frames={data.frame_urls_map}
+            time={time}
+            seek={seek}
+          />
+        </Tabs.Content>
+        <Tabs.Content value={tabs[1]}>
+          <Steps data={data} time={time} start={start} seek={seek} />
+        </Tabs.Content>
+        <Tabs.Content value={tabs[2]} forceMount hidden={tab !== tabs[2]}>
+          <Ingredients data={data} seek={seek} onServings={onServings} />
+        </Tabs.Content>
+      </Tabs.Root>
+      <Copilot
+        id={data.recipe_id}
+        open={open}
+        setOpen={setOpen}
+        time={time}
+        step={current}
+        start={start}
+        seek={seek}
+      />
+    </main>
+  );
+}

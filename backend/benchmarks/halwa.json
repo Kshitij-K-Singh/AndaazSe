@@ -1,0 +1,21 @@
+{
+  "video": "gajarkahalwa.mp4",
+  "basis": "Provisional manual annotations from the local walkthrough, pending independent review.",
+  "ingredients": [
+    {"name":"carrot","quantity":1.5,"unit":"kg","time":35},
+    {"name":"milk","quantity":300,"unit":"ml","time":51},
+    {"name":"sugar","quantity":200,"unit":"g","time":42},
+    {"name":"ghee","quantity":2,"max":3,"unit":"tbsp","time":65},
+    {"name":"cashew","quantity":25,"unit":"g","time":54},
+    {"name":"almond","quantity":25,"unit":"g","time":59}
+  ],
+  "cues": [
+    {"type":"quantity","time":51},
+    {"type":"quantity","time":65},
+    {"type":"technique","time":90},
+    {"type":"visual_doneness","time":116},
+    {"type":"visual_doneness","time":191},
+    {"type":"heat_or_timing","time":258},
+    {"type":"visual_doneness","time":372}
+  ]
+}

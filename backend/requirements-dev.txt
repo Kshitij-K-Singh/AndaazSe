@@ -1,0 +1,5 @@
+-r requirements-api.txt
+pytest>=8,<10
+moto[s3,dynamodb,transcribe]>=5.1,<6
+httpx>=0.28,<1
+uvicorn>=0.30,<1

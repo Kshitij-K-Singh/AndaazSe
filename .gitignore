@@ -1,0 +1,30 @@
+# Local design notes and supplied media
+/DESIGN.md
+/PLAN.md
+/gajarkahalwa*
+*.mp4
+*.webm
+
+# Python and developer tooling
+.venv/
+.local-python/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+*.py[cod]
+
+# Credentials, environment files and local deployment artifacts
+.aws/
+.env
+.env.*
+!.env.example
+.aws-sam/
+samconfig.toml
+.deploy/
+
+# Frontend dependencies, previews and test output
+node_modules/
+frontend/dist/
+frontend/.preview/
+frontend/test-results/
+frontend/playwright-report/

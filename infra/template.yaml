@@ -1,0 +1,281 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Andaaz Se ingestion pipeline and HTTP API
+Parameters:
+  TableName:
+    Type: String
+  WebOrigin:
+    Type: String
+    AllowedPattern: 'https://[a-zA-Z0-9.-]+|http://localhost:[0-9]+'
+  SynthesisModelId:
+    Type: String
+    AllowedPattern: 'apac\..+'
+  CopilotModelId:
+    Type: String
+    AllowedPattern: 'apac\..+'
+  FallbackModelId:
+    Type: String
+    Default: ''
+    AllowedPattern: '(|apac\.[a-zA-Z0-9.:-]+)'
+  GuardrailId:
+    Type: String
+    Default: ''
+    AllowedPattern: '[a-z0-9]*'
+  GuardrailVersion:
+    Type: String
+    Default: ''
+    AllowedPattern: '(|[1-9][0-9]*)'
+  EmbedModelId:
+    Type: String
+  DemoRecipeId:
+    Type: String
+    Default: demo
+Conditions:
+  UseFallback: !Not [!Equals [!Ref FallbackModelId, '']]
+  UseGuardrail: !Not [!Equals [!Ref GuardrailId, '']]
+Globals:
+  Function:
+    Environment:
+      Variables:
+        BUCKET: !Ref Media
+        TABLE: !Ref Recipes
+        SYNTHESIS_MODEL_ID: !Ref SynthesisModelId
+        COPILOT_MODEL_ID: !Ref CopilotModelId
+        FALLBACK_MODEL_ID: !Ref FallbackModelId
+        GUARDRAIL_ID: !Ref GuardrailId
+        GUARDRAIL_VERSION: !Ref GuardrailVersion
+        EMBED_MODEL_ID: !Ref EmbedModelId
+        DEMO_RECIPE_ID: !Ref DemoRecipeId
+Resources:
+  Media:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      CorsConfiguration:
+        CorsRules:
+          - AllowedOrigins: [!Ref WebOrigin]
+            AllowedMethods: [GET, POST]
+            AllowedHeaders: [Content-Type, Range]
+            ExposedHeaders: [Content-Range, Accept-Ranges, Content-Length]
+      LifecycleConfiguration:
+        Rules:
+          - {Status: Enabled, Prefix: raw/rec_, ExpirationInDays: 30}
+          - {Status: Enabled, Prefix: transcripts/rec_, ExpirationInDays: 30}
+          - {Status: Enabled, Prefix: frames/rec_, ExpirationInDays: 30}
+          - {Status: Enabled, Prefix: indexes/rec_, ExpirationInDays: 30}
+  Recipes:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Ref TableName
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - {AttributeName: PK, AttributeType: S}
+        - {AttributeName: SK, AttributeType: S}
+      KeySchema:
+        - {AttributeName: PK, KeyType: HASH}
+        - {AttributeName: SK, KeyType: RANGE}
+      TimeToLiveSpecification:
+        AttributeName: ttl_epoch
+        Enabled: true
+  Failures:
+    Type: AWS::SQS::Queue
+    Properties:
+      MessageRetentionPeriod: 1209600
+      SqsManagedSseEnabled: true
+  FailureAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - Name: QueueName
+          Value: !GetAtt Failures.QueueName
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 1
+      ComparisonOperator: GreaterThanThreshold
+      Threshold: 0
+      TreatMissingData: notBreaching
+  WorkerFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      Dockerfile: Dockerfile.worker
+      DockerContext: ../backend
+      DockerTag: local
+    Properties:
+      PackageType: Image
+      MemorySize: 3008
+      Timeout: 900
+      EphemeralStorage:
+        Size: 3072
+      EventInvokeConfig:
+        # A failed worker marks its attempt terminal. Replaying it would hide the error.
+        MaximumRetryAttempts: 0
+        DestinationConfig:
+          OnFailure:
+            Type: SQS
+            Destination: !GetAtt Failures.Arn
+      Events:
+        Transcribed:
+          Type: EventBridgeRule
+          Properties:
+            Pattern:
+              source: [aws.transcribe]
+              detail-type: [Transcribe Job State Change]
+              detail:
+                TranscriptionJobName:
+                  - prefix: andaaz-
+                TranscriptionJobStatus: [COMPLETED, FAILED]
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: dynamodb:UpdateItem
+              Resource: !GetAtt Recipes.Arn
+            - Effect: Allow
+              Action: transcribe:StartTranscriptionJob
+              Resource: '*'
+              Condition:
+                StringEquals:
+                  'transcribe:OutputBucketName': !Ref Media
+                StringLike:
+                  'transcribe:OutputKey': 'transcripts/rec_*.json'
+            - Effect: Allow
+              Action: transcribe:GetTranscriptionJob
+              Resource: !Sub 'arn:${AWS::Partition}:transcribe:${AWS::Region}:${AWS::AccountId}:transcription-job/andaaz-*'
+            - Effect: Allow
+              Action: s3:GetObject
+              Resource:
+                - !Sub '${Media.Arn}/raw/rec_*/video.*'
+                - !Sub '${Media.Arn}/raw/rec_*/clips/*'
+                - !Sub '${Media.Arn}/transcripts/rec_*.json'
+            - Effect: Allow
+              Action: [s3:PutObject, s3:AbortMultipartUpload]
+              Resource:
+                - !Sub '${Media.Arn}/raw/rec_*/playback.mp4'
+                - !Sub '${Media.Arn}/raw/rec_*/video.mp4'
+                - !Sub '${Media.Arn}/transcripts/rec_*.json'
+                - !Sub '${Media.Arn}/frames/rec_*/*'
+                - !Sub '${Media.Arn}/indexes/rec_*/*'
+            - Effect: Allow
+              Action: [bedrock:InvokeModel, bedrock:InvokeModelWithResponseStream]
+              Resource:
+                - !Sub 'arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/${SynthesisModelId}'
+                - !Sub
+                  - 'arn:${AWS::Partition}:bedrock:*::foundation-model/${BaseModel}'
+                  - BaseModel: !Select [1, !Split ['apac.', !Ref SynthesisModelId]]
+                - !Sub 'arn:${AWS::Partition}:bedrock:${AWS::Region}::foundation-model/${EmbedModelId}'
+                - !If
+                  - UseFallback
+                  - !Sub 'arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/${FallbackModelId}'
+                  - !Ref AWS::NoValue
+                - !If
+                  - UseFallback
+                  - !Sub
+                    - 'arn:${AWS::Partition}:bedrock:*::foundation-model/${BaseModel}'
+                    - BaseModel: !Select [1, !Split ['apac.', !Ref FallbackModelId]]
+                  - !Ref AWS::NoValue
+            - !If
+              - UseGuardrail
+              - Effect: Allow
+                Action: bedrock:ApplyGuardrail
+                Resource: !Sub 'arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:guardrail/${GuardrailId}'
+              - !Ref AWS::NoValue
+  HttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      StageName: '$default'
+      DefaultRouteSettings:
+        ThrottlingRateLimit: 10
+        ThrottlingBurstLimit: 20
+      CorsConfiguration:
+        AllowOrigins: [!Ref WebOrigin]
+        AllowHeaders: [Content-Type, X-Session-Id]
+        AllowMethods: [GET, POST, OPTIONS]
+  ApiFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      Dockerfile: Dockerfile.api
+      DockerContext: ../backend
+      DockerTag: local
+    Properties:
+      PackageType: Image
+      Environment:
+        Variables:
+          WORKER_FUNCTION_NAME: !Ref WorkerFunction
+      MemorySize: 1024
+      Timeout: 29
+      Events:
+        Routes:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /{proxy+}
+            Method: ANY
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: lambda:InvokeFunction
+              Resource: !GetAtt WorkerFunction.Arn
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:Query]
+              Resource: !GetAtt Recipes.Arn
+            - Effect: Allow
+              Action: transcribe:StartTranscriptionJob
+              Resource: '*'
+              Condition:
+                StringEquals:
+                  'transcribe:OutputBucketName': !Ref Media
+                StringLike:
+                  'transcribe:OutputKey': 'transcripts/rec_*.json'
+            - Effect: Allow
+              Action: transcribe:GetTranscriptionJob
+              Resource: !Sub 'arn:${AWS::Partition}:transcribe:${AWS::Region}:${AWS::AccountId}:transcription-job/andaaz-*'
+            - Effect: Allow
+              Action: s3:GetObject
+              Resource:
+                - !Sub '${Media.Arn}/raw/*'
+                - !Sub '${Media.Arn}/frames/*'
+                - !Sub '${Media.Arn}/indexes/*'
+            - Effect: Allow
+              Action: s3:PutObject
+              Resource:
+                - !Sub '${Media.Arn}/raw/rec_*/video.*'
+                - !Sub '${Media.Arn}/raw/rec_*/clips/*'
+                - !Sub '${Media.Arn}/transcripts/rec_*.json'
+            - Effect: Allow
+              Action: [bedrock:InvokeModel, bedrock:InvokeModelWithResponseStream]
+              Resource:
+                - !Sub 'arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/${CopilotModelId}'
+                - !Sub
+                  - 'arn:${AWS::Partition}:bedrock:*::foundation-model/${BaseModel}'
+                  - BaseModel: !Select [1, !Split ['apac.', !Ref CopilotModelId]]
+                - !Sub 'arn:${AWS::Partition}:bedrock:${AWS::Region}::foundation-model/${EmbedModelId}'
+                - !If
+                  - UseFallback
+                  - !Sub 'arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/${FallbackModelId}'
+                  - !Ref AWS::NoValue
+                - !If
+                  - UseFallback
+                  - !Sub
+                    - 'arn:${AWS::Partition}:bedrock:*::foundation-model/${BaseModel}'
+                    - BaseModel: !Select [1, !Split ['apac.', !Ref FallbackModelId]]
+                  - !Ref AWS::NoValue
+            - !If
+              - UseGuardrail
+              - Effect: Allow
+                Action: bedrock:ApplyGuardrail
+                Resource: !Sub 'arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:guardrail/${GuardrailId}'
+              - !Ref AWS::NoValue
+Outputs:
+  BucketName:
+    Value: !Ref Media
+  Table:
+    Value: !Ref Recipes
+  WorkerName:
+    Value: !Ref WorkerFunction
+  ApiUrl:
+    Value: !Sub 'https://${HttpApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}'

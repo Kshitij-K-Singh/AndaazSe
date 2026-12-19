@@ -1,0 +1,8 @@
+FROM python:3.12-slim
+WORKDIR /var/task
+COPY requirements.txt requirements-api.txt ./
+RUN python -m pip install --no-cache-dir -r requirements-api.txt awslambdaric
+COPY app/ app/
+ENV HOME=/tmp
+ENTRYPOINT ["python", "-m", "awslambdaric"]
+CMD ["app.api_main.handler"]

@@ -1,0 +1,10 @@
+FROM python:3.12-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /var/task
+COPY requirements.txt .
+RUN python -m pip install --no-cache-dir -r requirements.txt awslambdaric
+COPY app/ app/
+ENV HOME=/tmp
+ENTRYPOINT ["python", "-m", "awslambdaric"]
+CMD ["app.worker_main.handler"]
