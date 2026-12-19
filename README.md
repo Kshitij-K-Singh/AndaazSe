@@ -1,6 +1,6 @@
 # Andaaz Se
 
-Andaaz Se links spoken cooking cues to video frames. This repository includes the web app, ingestion pipeline, Copilot and Pass 4.5 reliability checks. The offline tests run without AWS credentials. Deployment, live processing and model accuracy checks are still pending.
+Andaaz Se links spoken cooking cues to video frames. This repository includes the web app, ingestion pipeline, Copilot and ingredient verification tools. The offline tests run without AWS credentials.
 
 ## Run the web app locally
 
@@ -72,14 +72,40 @@ Each of the six most recent chat entries can contain up to 2,000 characters in `
 
 Run `python -m pytest backend/tests/test_api.py -q` for offline HTTP tests. For development against configured infrastructure, run `python -m uvicorn app.api_main:app --app-dir backend` and provide the environment variables below. Local HTTP requests to that server use real AWS clients.
 
-## Pass 4.5 reliability checks
+## Pass 5.5 ingredient review
+
+In the development preview, open **Try the demo → Ingredients**. The walkthrough uses the halwa transcript as an example. Sugar has a verified amount of 200 g. Milk has a suggested 300 ml because the transcript says “300 मूल”. The app offers this interpretation only for a linked liquid and keeps it out of calculations until confirmed or independently verified. Ghee needs a spoon size. The parser recognizes छोटा चम्मच as tsp and बड़ा चम्मच as tbsp. Choose **Check video** to replay the moment. Select **Confirm amount** or the pencil to enter a value or range for the original serving count. **Reset amount** removes the edit. Try changing the serving count after an edit and checking the relevant step.
+
+The browser saves corrections in local storage by recipe and revision. They survive a reload on that browser. The public demo, original transcript, uploaded recipe and stored search index remain unchanged. Anyone using the same browser profile can see those edits. In API mode the browser sends them to the server for scaling and Copilot requests. Changing a quantity starts a fresh conversation so earlier answers cannot override it.
+
+For both `/scale` and `/chat`, send the recipe's `stage_started_at` as `revision` when supplying `corrections`. Use the zero-based ingredient index from the original recipe. For example, a scaling request with a private range could look like this.
+
+```json
+{"target_servings":6,"revision":"2026-12-19T00:00:00Z","corrections":[{"index":3,"quantity":2,"maximum":3,"unit":"tbsp"}]}
+```
+
+An outdated revision returns HTTP 409. The API rejects duplicate indexes, unsupported units, nonpositive amounts and reversed ranges. Where an amount is explicitly tied to a named ingredient, instructions can be updated directly. Step labels show the cook's quantities even if instructions omit a number. Cooking times and original speech stay unchanged.
+
+### Optional second listen
+
+With `LLM_PROVIDER=gemini`, the API advertises `audio_review` on `/health`. The upload checkbox defaults to off. Selecting it sends `audio_review: true` on that upload reservation. The worker can send up to three short WAV excerpts to Google Gemini, up to ten seconds each, clipped to the current recording. Processing may occur outside India and incur charges. Only opt in for audio you have permission to share.
+
+The second transcript must identify the same ingredient and numeric endpoints. An explicitly conflicting quantity, unspecified spoon size or unavailable service leaves the amount for review. A policy intervention stops the job. The development walkthrough makes no provider calls.
+
+### Speech benchmark
+
+Run `python backend/benchmark.py --speech` to score the six saved halwa phrases against the manual reference. The previous parser matched three exactly. The current parser matches four and withholds milk and ghee. Neither guessed incorrectly. This small phrase-level test measures parsing only. It cannot establish accuracy on unseen household recordings, transcription quality or model performance. To test other phrases, provide `--speech samples.json --reference reference.json` with the same formats as the two files in `backend/benchmarks/`.
+
+## Reliability checks
 
 The [evidence checks](backend/app/evidence.py) run before indexing. They assign ingredient labels using these rules.
 
 | Label | What the app checked |
 | --- | --- |
-| Spoken | A recognized quantity, unit and adjacent ingredient name agree with speech within five seconds in the same clip. A spoken range keeps both endpoints when scaled. |
+| Spoken | The parser links a number and unit to the ingredient within five seconds in the same clip, including conversational Hindi and Hinglish. It also preserves qualitative salt instructions such as “to taste”. A spoken range keeps both endpoints when scaled. |
 | Visual est. | The model supplied a visual explanation, a nearby frame in the same clip and at least medium confidence. The estimate remains provisional. |
+| Audio estimate | A second transcription recovered a unit for a number tied to this ingredient. The cook can correct it. |
+| Your amount | The cook entered the quantity for this browser. |
 | Confirm amount | The amount is missing, disputed, low confidence or unsupported. The server removes the numeric value before scaling and the cook can jump to the video. |
 
 The checks recognize a limited English, Hindi and Hinglish vocabulary. They can miss paraphrases and unsupported units. The visual check verifies evidence references. It cannot measure volume from pixels. Confidence labels are rules of thumb, not measured probabilities.

@@ -37,6 +37,8 @@ factual claims in citations. Use a step's start_sec and primary_frame_id for tha
 step. Do not invent timestamps, URLs or measurements. Put time links in citations,
 not the answer. Use scale_ingredients for changes in servings and
 suggest_ingredient_substitution for swaps. If a substitution is unknown, abstain.
+The cook's confirmed quantities override older transcript quotes. Identify these
+as user edits, never as spoken amounts. Label audio rechecks as tentative.
 Never guarantee allergy safety. Do not infer an unconfirmed quantity.
 Only suggest a timer for a cooking duration supported by the recipe.
 Recipe JSON follows.
@@ -144,9 +146,14 @@ def checked_chat(aws, item, request, started):
         item["stage_started_at"],
         item["embeddings_s3_key"],
         item["chunks_s3_key"],
-        json.dumps(item["structured_recipe"], default=str, ensure_ascii=False),
+        json.dumps(
+            item.get("_base_recipe", item["structured_recipe"]), default=str, ensure_ascii=False
+        ),
     )
-    body = request.model_dump_json(exclude_none=True)
+    if "_base_recipe" in item:
+        recipe = StructuredRecipe.model_validate(item["structured_recipe"])
+        recipe_json = recipe.model_dump_json(exclude_none=True)
+    body = request.model_dump_json(exclude_none=True, exclude={"corrections", "revision"})
     screen(aws, "INPUT", body + "\n" + recipe_json)
     settings = aws.settings
     for model_id in model_order(settings.copilot_model_id, settings.fallback_model_id):
@@ -174,7 +181,7 @@ def checked_chat(aws, item, request, started):
                     f"For {scale['target_servings']} servings, "
                     + ", ".join(
                         f"{i['name']} — {i['display_amount']}"
-                        + (" (estimate)" if i["quantity_source"] == "visual" else "")
+                        + (" (estimate)" if i["quantity_source"] in ("visual", "audio") else "")
                         for i in scale["ingredients"]
                     )
                     + "."

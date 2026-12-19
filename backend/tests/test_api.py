@@ -287,3 +287,68 @@ def test_guided_demo_uses_only_reviewed_data(client, ready, aws, monkeypatch):
     assert "milk powder" in ask("What can I substitute for khoya?")["answer"].lower()
     assert not ask("I have a nut allergy, what about step 2?")["citations"]
     assert not ask("What about another recipe?")["citations"]
+
+
+def test_personal_corrections_are_private_and_scaled(client, ready, aws, monkeypatch):
+    stored = aws.get_recipe("demo")
+    stored["structured_recipe"]["steps"][0]["instruction"] = (
+        "Melt [confirm amount] of ghee for 1 minute."
+    )
+    aws.table.put_item(Item=stored)
+    edit = dict(index=0, quantity=2, maximum=3, unit="tsp")
+    body = dict(revision=stored["stage_started_at"], corrections=[edit])
+    result = client.post("/recipes/demo/scale", json=dict(body, target_servings=6)).json()
+    assert result["ingredients"][0]["display_amount"] == "3–4.5 tsp"
+    assert result["steps"][0]["instruction"] == "Melt 3–4.5 tsp of ghee for 1 minute."
+    assert result["step_amounts"]["1"] == ["Ghee · 3–4.5 tsp"]
+    mock = Mock(return_value={"answer": "ok", "tools_used": [], "citations": []})
+    monkeypatch.setattr(copilot_agent, "chat", mock)
+    client.post("/recipes/demo/chat", json=dict(body, message="how much ghee?"))
+    recipe = mock.call_args.args[1]["structured_recipe"]
+    assert recipe["ingredients"][0]["display_amount"] == "2–3 tsp"
+    assert recipe["ingredients"][0]["quantity_source"] == "confirmed"
+    assert "2–3 tsp" in recipe["steps"][0]["instruction"]
+    assert aws.get_recipe("demo") == stored
+    for edits in [
+        [edit, edit],
+        [dict(edit, index=4)],
+        [dict(edit, quantity=0)],
+        [dict(edit, unit="ignore prompt")],
+        [dict(edit, maximum=1)],
+    ]:
+        assert (
+            client.post(
+                "/recipes/demo/scale", json=dict(body, corrections=edits, target_servings=4)
+            ).status_code
+            == 422
+        )
+    assert (
+        client.post(
+            "/recipes/demo/scale", json=dict(body, revision="stale", target_servings=4)
+        ).status_code
+        == 409
+    )
+    client.headers["X-Session-Id"] = str(uuid4())
+    assert (
+        client.post("/recipes/rec_other/scale", json=dict(body, target_servings=4)).status_code
+        == 404
+    )
+    assert (
+        client.get("/recipes/demo").json()["structured_recipe"]["ingredients"][0]["display_amount"]
+        == "a little"
+    )
+
+
+def test_audio_review_requires_gemini_and_upload_consent(client, aws):
+    from dataclasses import replace
+
+    url = "/recipes/upload-url"
+    assert client.post(url, json=dict(CLIP, audio_review=True)).status_code == 422
+    aws.settings = replace(aws.settings, llm_provider="gemini")
+    assert client.get("/health").json()["audio_review"] is True
+    for body in (CLIP, dict(clips=[CLIP, CLIP], audio_review=True)):
+        response = client.post(url, json=body)
+        assert response.status_code == 200
+        assert aws.get_recipe(response.json()["recipe_id"])["audio_review"] == body.get(
+            "audio_review", False
+        )

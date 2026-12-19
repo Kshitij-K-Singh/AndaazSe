@@ -18,6 +18,7 @@ from .copilot import copilot_agent
 from .copilot.guided import guided_reply
 from .copilot.tools import scale_ingredients
 from .pipeline.media import MAX_CLIPS
+from .quantities import Correction, corrected, step_amounts
 from .schemas import CopilotResponse, StructuredRecipe
 
 
@@ -33,11 +34,13 @@ class Clip(Input):
 
 class Upload(Clip):
     dish_hint: str | None = None
+    audio_review: bool = Field(default=False, strict=True)
 
 
 class Batch(Input):
     clips: list[Clip] = Field(min_length=1, max_length=MAX_CLIPS)
     dish_hint: str | None = None
+    audio_review: bool = Field(default=False, strict=True)
 
     @model_validator(mode="after")
     def check_size(self):
@@ -51,14 +54,19 @@ class Turn(Input):
     content: str = Field(min_length=1, max_length=2000)
 
 
-class ChatRequest(Input):
+class WithCorrections(Input):
+    corrections: list[Correction] = Field(default_factory=list, max_length=100)
+    revision: str | None = Field(default=None, max_length=64)
+
+
+class ChatRequest(WithCorrections):
     message: str = Field(min_length=1, max_length=1000)
     chat_history: list[Turn] = Field(default_factory=list, max_length=6)
     current_step_number: int | None = Field(default=None, ge=1, strict=True)
     current_video_sec: float | None = Field(default=None, ge=0)
 
 
-class ScaleRequest(Input):
+class ScaleRequest(WithCorrections):
     target_servings: int = Field(ge=1, strict=True)
 
 
@@ -159,6 +167,7 @@ def health(aws: AWS):
         "status": "ok",
         "region": settings.region,
         "bedrock_model": settings.copilot_model_id,
+        **({"audio_review": True} if settings.llm_provider == "gemini" else {}),
         "transcribe_ready": aws.transcribe.meta.region_name == settings.region,
         "demo_recipe_id": settings.demo_recipe_id,
     }
@@ -167,12 +176,23 @@ def health(aws: AWS):
 @app.post("/recipes/upload-url")
 def upload(body: Upload | Batch, session: Session, aws: AWS):
     owner = str(session)
+    if body.audio_review and aws.settings.llm_provider != "gemini":
+        raise HTTPException(422, "Audio review is unavailable. Turn it off and retry.")
     quotas.consume(aws.table, owner, "uploads")
     if isinstance(body, Batch):
         return aws.create_batch_upload(
-            owner, [clip.model_dump() for clip in body.clips], body.dish_hint
+            owner,
+            [clip.model_dump() for clip in body.clips],
+            body.dish_hint,
+            audio_review=body.audio_review,
         )
-    return aws.create_upload(owner, body.content_type, body.file_size_bytes, body.dish_hint)
+    return aws.create_upload(
+        owner,
+        body.content_type,
+        body.file_size_bytes,
+        body.dish_hint,
+        audio_review=body.audio_review,
+    )
 
 
 @app.post("/recipes/{rid}/process", status_code=202)
@@ -201,9 +221,26 @@ def get_recipe(rid: str, session: Session, aws: AWS):
     return public_recipe(aws, owned(aws, rid, session))
 
 
+def with_corrections(item, body):
+    if not body.corrections:
+        return item
+    if body.revision != item["stage_started_at"]:
+        raise HTTPException(409, "Recipe changed. Reload before editing.")
+    try:
+        recipe = corrected(item["structured_recipe"], body.corrections)
+    except ValueError:
+        raise HTTPException(422, "Check the selected ingredients.") from None
+    return {
+        **item,
+        "structured_recipe": recipe.model_dump(),
+        "_base_recipe": item["structured_recipe"],
+    }
+
+
 @app.post("/recipes/{rid}/chat", response_model=CopilotResponse)
 def chat(rid: str, body: ChatRequest, session: Session, aws: AWS):
     item = owned(aws, rid, session, ready=True)
+    item = with_corrections(item, body)
     quotas.consume(aws.table, str(session), "chats")
     if item["recipe_id"] == aws.settings.demo_recipe_id and item.get("guided_demo"):
         return guided_reply(aws, item, body)
@@ -213,9 +250,18 @@ def chat(rid: str, body: ChatRequest, session: Session, aws: AWS):
 @app.post("/recipes/{rid}/scale")
 def scale(rid: str, body: ScaleRequest, session: Session, aws: AWS):
     item = owned(aws, rid, session, ready=True)
-    return scale_ingredients(
-        StructuredRecipe.model_validate(item["structured_recipe"]), body.target_servings
-    )
+    item = with_corrections(item, body)
+    recipe = StructuredRecipe.model_validate(item["structured_recipe"])
+    result = scale_ingredients(recipe, body.target_servings)
+    if (
+        body.target_servings != recipe.base_servings
+        or body.corrections
+        or any(i.quantity_source == "audio" for i in recipe.ingredients)
+    ):
+        result["step_amounts"] = step_amounts(recipe, result["ingredients"])
+        result["steps"] = recipe.steps
+        result["cues"] = recipe.vague_cue_resolutions
+    return result
 
 
 def handler(event, context):

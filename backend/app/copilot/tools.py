@@ -95,7 +95,14 @@ def recipe_tools(aws, recipe, matrix, chunks, used: list[str], results=None):
         if not query.strip() or len(query) > 1000:
             return []
         vector = embed(aws.embedder, aws.settings.embed_model_id, query)
-        return search(matrix, chunks, vector, top_k)
+        hits = search(matrix, chunks, vector, top_k)
+        if not any(i.quantity_source in ("confirmed","audio") for i in recipe.ingredients):
+            return hits
+        # The immutable index predates the edits. Use its ranking but fetch
+        # current step text instead of exposing stale amounts or old quotes.
+        steps = {s.step_number: s for s in recipe.steps}
+        ids = dict.fromkeys(hit.get("step_number") for hit in hits)
+        return [steps[n].model_dump(exclude_none=True) for n in ids if n in steps]
 
     @tool
     def get_step_details(step_number: int) -> dict:

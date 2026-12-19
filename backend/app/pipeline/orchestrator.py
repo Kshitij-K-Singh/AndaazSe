@@ -13,6 +13,7 @@ from ..guardrails import SAFETY_NOTE, PolicyBlock, screen, unsafe
 from ..model_errors import MODEL_ERRORS
 from ..providers import resolve_gemini_api_key
 from ..validation import validate_recipe
+from .audio_review import review_audio
 from .cue_sampler import detect_cues, extract_frames, parse_transcript, plan_frames
 from .media import InvalidClip, join_clips, probe
 from .rag_indexer import build_chunks, write_index
@@ -204,6 +205,7 @@ def process(aws: AwsClients, rid: str, attempt: int):
                 item.get("dish_hint"),
                 [float(t) for t in item.get("clip_start_seconds", [])],
             )
+            review_audio(aws, item, recipe, transcript, directory / Path(item["video_s3_key"]).name, duration)
         if not advance("INDEXING", "Building recipe index"):
             return
         chunks = build_chunks(recipe, transcript, duration)

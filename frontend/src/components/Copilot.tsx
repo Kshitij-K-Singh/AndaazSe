@@ -6,6 +6,7 @@ import { ApiError, chat, describe, preview } from "../api/client";
 import {
   stamp,
   type Answer,
+  type Edits,
   type Seek,
   type Timer,
   type Turn,
@@ -14,6 +15,7 @@ import {
 type Props = {
   id: string;
   guided?: boolean;
+  edits: Edits;
   open: boolean;
   setOpen: (v: boolean) => void;
   time: number;
@@ -40,6 +42,7 @@ function inline(text: string, seek: Seek) {
 export function Copilot({
   id,
   guided,
+  edits,
   open,
   setOpen,
   time,
@@ -83,6 +86,7 @@ export function Copilot({
       const reply = await chat(
         id,
         {
+          ...edits,
           message: question,
           chat_history: turns,
           ...(context

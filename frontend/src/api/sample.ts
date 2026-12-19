@@ -1,5 +1,14 @@
 // Development-only walkthrough for the supplied video. No model calls or cloud seed.
-import type { Answer, Chat, Cue, Ingredient, Ready, Step } from "./types";
+import type {
+  Answer,
+  Chat,
+  Correction,
+  Scaled,
+  Cue,
+  Ingredient,
+  Ready,
+  Step,
+} from "./types";
 const frame = (t: number) => "/.preview/" + t + ".jpg";
 function cue(
   t: number,
@@ -223,11 +232,101 @@ export function scaleSample(n: number) {
       i.unit,
   }));
 }
+export function sampleView(n: number, edits: Correction[] = []): Scaled {
+  const rows: Ingredient[] = scaleSample(n);
+  const updated = structuredClone(steps);
+  const adjusted = structuredClone(cues);
+  // Reproduce the two ambiguous phrases in the halwa transcript benchmark.
+  for (const index of [1, 3]) {
+    rows[index] = {
+      ...rows[index],
+      estimated_quantity: null,
+      quantity_max: null,
+      unit: null,
+      quantity_source: "unknown",
+      confidence: "low",
+      display_amount: "Confirm amount",
+      ...(index === 3
+        ? { spoon_count: 2, spoon_max: 3 }
+        : { suggested_ml: 300 }),
+    };
+  }
+  for (const edit of edits) {
+    const row = rows[edit.index];
+    if (!row) continue;
+    const format = (q: number) => Number(((q * n) / 4).toFixed(2));
+    const display =
+      format(edit.quantity) +
+      (edit.maximum ? "–" + format(edit.maximum) : "") +
+      " " +
+      edit.unit;
+    rows[edit.index] = {
+      ...row,
+      display_amount: display,
+      estimated_quantity: format(edit.quantity),
+      quantity_max: edit.maximum ? format(edit.maximum) : null,
+      unit: edit.unit,
+      quantity_source: "confirmed",
+    };
+  }
+  const [carrots, milk, sugar, ghee, cashews, almonds] = rows.map((i) =>
+    i.quantity_source === "unknown" ? "[confirm amount]" : i.display_amount,
+  );
+  updated[0].instruction = updated[0].instruction.replace("1½ kg", carrots);
+  updated[1].instruction = updated[1].instruction.replace(
+    "2–3 tablespoons",
+    ghee,
+  );
+  updated[3].instruction = updated[3].instruction.replace("300 ml", milk);
+  updated[4].instruction = updated[4].instruction
+    .replace("200 g", sugar)
+    .replace(
+      "the chopped cashews and almonds",
+      cashews + " of chopped cashews and " + almonds + " of almonds",
+    );
+  adjusted[0] = {
+    ...adjusted[0],
+    spoken_cue: "दूध मैंने लिया है एक ग्लास",
+    resolved_meaning:
+      rows[1].quantity_source === "unknown"
+        ? "Confirm how much milk the glass holds."
+        : "Use " + milk + " of milk.",
+    visual_observation: "The cook holds up a glass of milk.",
+    confidence: rows[1].quantity_source === "unknown" ? "low" : "high",
+  };
+  adjusted[1] = {
+    ...adjusted[1],
+    spoken_cue: "घी मैंने लिया है 2 से 3 चम्मच",
+    resolved_meaning:
+      rows[3].quantity_source === "unknown"
+        ? "Confirm the size of the spoon."
+        : "Use " + ghee + " of ghee.",
+    visual_observation: "The cook holds a small bowl of ghee.",
+    confidence: rows[3].quantity_source === "unknown" ? "low" : "high",
+  };
+  return { ingredients: rows, steps: updated, cues: adjusted };
+}
+
+export function previewRecipe(): Ready {
+  const view = sampleView(4);
+  return {
+    ...demo,
+    stage_started_at: "preview",
+    structured_recipe: {
+      ...demo.structured_recipe,
+      ingredients: view.ingredients,
+      steps: view.steps!,
+      vague_cue_resolutions: view.cues!,
+    },
+  };
+}
 export function reply({
+  corrections,
   message,
   current_step_number,
   chat_history,
 }: Chat): Answer {
+  const steps = sampleView(4, corrections).steps!;
   const q = message.toLowerCase();
   const n = Number(q.match(/\d+/)?.[0] || 6);
   const response: Answer = { answer: "", citations: [], tools_used: [] };
@@ -249,8 +348,8 @@ export function reply({
       "For " +
       n +
       " servings, use " +
-      scaleSample(n)
-        .map((i) => i.display_amount + " " + i.name.toLowerCase())
+      sampleView(n, corrections)
+        .ingredients.map((i) => i.display_amount + " " + i.name.toLowerCase())
         .join(", ") +
       ".";
     response.tools_used = ["scale_ingredients"];

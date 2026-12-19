@@ -399,3 +399,125 @@ test("polls at three seconds and backs off after the first minute", async ({
   await page.clock.fastForward(1);
   await expect(detail).toHaveText("Poll 4");
 });
+
+test("private spoon range edit persists and reaches steps, scale and Copilot", async ({
+  page,
+}, info) => {
+  await page.setViewportSize({ width: 375, height: 750 });
+  await media(page, info);
+  const data = ready();
+  data.stage_started_at = "revision-1";
+  const ghee = data.structured_recipe.ingredients[3];
+  Object.assign(ghee, {
+    quantity_source: "unknown",
+    spoon_count: 2,
+    spoon_max: 3,
+    display_amount: "Confirm amount",
+  });
+  const edit = { index: 3, quantity: 2, maximum: 3, unit: "tsp" };
+  await page.route("**/recipes/demo", (r) => r.fulfill({ json: data }));
+  await page.route("**/recipes/demo/scale", (r) => {
+    const body = r.request().postDataJSON();
+    expect(body.corrections).toEqual([edit]);
+    expect(body.revision).toBe("revision-1");
+    const rows = scaleSample(body.target_servings);
+    const display = body.target_servings === 4 ? "2–3 tsp" : "2.5–3.75 tsp";
+    Object.assign(rows[3], {
+      display_amount: display,
+      quantity_source: "confirmed",
+    });
+    const steps = structuredClone(data.structured_recipe.steps);
+    steps[1].instruction = "Heat " + display + " of ghee.";
+    return r.fulfill({ json: { ingredients: rows, steps } });
+  });
+  await page.route("**/recipes/demo/chat", (r) => {
+    expect(r.request().postDataJSON().corrections).toEqual([edit]);
+    return r.fulfill({
+      json: {
+        answer: "Use your confirmed ghee.",
+        citations: [],
+        tools_used: [],
+      },
+    });
+  });
+  await page.goto("/#demo");
+  const ingredients = page.getByRole("tab", { name: "Ingredients" });
+  await ingredients.click();
+  const trigger = page.getByRole("button", { name: "Confirm amount for Ghee" });
+  await trigger.click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByLabel("Amount", { exact: true })).toHaveValue("2");
+  await expect(dialog.getByLabel("Up to (optional)")).toHaveValue("3");
+  expect(
+    await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth),
+  ).toBeTruthy();
+  await dialog.getByRole("button", { name: "Teaspoon", exact: true }).click();
+  await dialog.getByLabel("Up to (optional)").fill("1");
+  await dialog.getByText("Save amount").click();
+  await expect(dialog.getByRole("alert")).toContainText("larger");
+  await dialog.getByLabel("Up to (optional)").fill("3");
+  await dialog.getByText("Save amount").click();
+  await expect(page.getByText("2–3 tsp", { exact: true })).toBeVisible();
+  await page.reload();
+  await ingredients.click();
+  await expect(page.getByText("2–3 tsp", { exact: true })).toBeVisible();
+  await page.getByLabel("Increase servings").click();
+  await expect(page.getByText("2.5–3.75 tsp")).toBeVisible();
+  await page.getByRole("tab", { name: /Steps/ }).click();
+  await expect(page.getByText("Heat 2.5–3.75 tsp of ghee.")).toBeVisible();
+  await page.getByRole("button", { name: "Copilot", exact: true }).click();
+  await page.getByText(/How should the carrots/).click();
+  await expect(page.getByText("Use your confirmed ghee.")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await ingredients.click();
+  await page.getByLabel("Decrease servings").click();
+  await page.getByRole("button", { name: /Edit amount for Ghee/ }).click();
+  await dialog.getByText("Reset amount").click();
+  await expect(trigger).toBeVisible();
+});
+
+test("audio review requires an explicit choice for the selected upload", async ({
+  page,
+}, info) => {
+  const file = clip(info);
+  await page.route("**/health", (r) =>
+    r.fulfill({ json: { audio_review: true } }),
+  );
+  await page.route("**/recipes/upload-url", (r) =>
+    r.fulfill({
+      status: 429,
+      json: { error: "quota_exceeded", message: "Limit reached" },
+    }),
+  );
+  await page.goto("/");
+  await page.locator("#file-picker").setInputFiles(file);
+  const consent = page.getByRole("checkbox", { name: /Recheck unclear/ });
+  await expect(consent).not.toBeChecked();
+  await consent.check();
+  const reserved = page.waitForRequest((r) => r.url().endsWith("/upload-url"));
+  await page.getByText("Create recipe").click();
+  expect((await reserved).postDataJSON().audio_review).toBe(true);
+});
+
+test("liquid suggestion stays unconfirmed until saved", async ({
+  page,
+}, info) => {
+  await media(page, info);
+  const data = ready();
+  Object.assign(data.structured_recipe.ingredients[1], {
+    quantity_source: "unknown",
+    display_amount: "Confirm amount",
+    estimated_quantity: null,
+    unit: null,
+    suggested_ml: 300,
+  });
+  await page.route("**/recipes/demo", (r) => r.fulfill({ json: data }));
+  await page.goto("/#demo");
+  await page.getByRole("tab", { name: "Ingredients" }).click();
+  await page.getByText("Confirm 300 ml?").click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByLabel("Amount", { exact: true })).toHaveValue("300");
+  await expect(dialog.getByLabel("Unit")).toHaveValue("ml");
+  await page.keyboard.press("Escape");
+  await expect(page.getByText("Confirm 300 ml?")).toBeVisible();
+});

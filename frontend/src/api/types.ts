@@ -29,7 +29,11 @@ export type Step = {
 export type Ingredient = {
   name: string;
   display_amount: string;
-  quantity_source?: "spoken" | "visual" | "unknown" | null;
+  quantity_source?:
+    "spoken" | "visual" | "audio" | "confirmed" | "unknown" | null;
+  suggested_ml?: number | null;
+  spoon_count?: number | null;
+  spoon_max?: number | null;
   quantity_max?: number | null;
   confidence?: "high" | "medium" | "low";
   estimated_quantity?: number | null;
@@ -49,6 +53,7 @@ export type Recipe = {
 };
 export type RecordData = {
   recipe_id: string;
+  stage_started_at?: string;
   demo_credit?: string | null;
   guided_demo?: boolean;
   status: string;
@@ -75,7 +80,20 @@ export type Answer = {
   tools_used: string[];
 };
 export type Turn = { role: "user" | "assistant"; content: string };
-export type Chat = {
+export type Correction = {
+  index: number;
+  quantity: number;
+  maximum?: number;
+  unit: string;
+};
+export type Edits = { corrections?: Correction[]; revision?: string };
+export type Scaled = {
+  ingredients: Ingredient[];
+  steps?: Step[];
+  cues?: Cue[];
+  step_amounts?: Record<number, string[]>;
+};
+export type Chat = Edits & {
   message: string;
   chat_history: Turn[];
   current_step_number?: number;

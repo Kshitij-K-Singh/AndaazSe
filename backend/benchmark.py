@@ -5,9 +5,27 @@ import json
 from collections import Counter
 from pathlib import Path
 
-from app.evidence import name_key, unit_key
+from app.evidence import Amount, name_key, spoken_amounts, unit_key
 
 HALWA = Path(__file__).parent / "benchmarks" / "halwa.json"
+
+
+def speech_score(reference, samples):
+    expected = {
+        name_key(i["name"]): Amount(i["quantity"], i.get("max"), i["unit"])
+        for i in reference["ingredients"]
+    }
+    result = {"exact": [], "withheld": [], "incorrect": []}
+    for sample in samples:
+        key = name_key(sample["name"])
+        actual = spoken_amounts(key, sample["speech"])
+        status = (
+            "withheld"
+            if len(actual) != 1
+            else ("exact" if actual == {expected[key]} else "incorrect")
+        )
+        result[status].append(key)
+    return result
 
 
 def ratio(n, d):
@@ -81,10 +99,22 @@ def score(reference, prediction):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("prediction", type=Path)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("prediction", type=Path, nargs="?")
+    source.add_argument(
+        "--speech", type=Path, nargs="?", const=HALWA.with_name("halwa_speech.json")
+    )
     parser.add_argument("--reference", type=Path, default=HALWA)
     args = parser.parse_args()
     reference = json.loads(args.reference.read_text())
+    if args.speech:
+        data = json.loads(args.speech.read_text())
+        print(
+            json.dumps(
+                {"basis": data["basis"], **speech_score(reference, data["samples"])}, indent=2
+            )
+        )
+        raise SystemExit
     print(
         json.dumps(
             {

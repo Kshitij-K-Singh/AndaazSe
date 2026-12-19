@@ -24,7 +24,12 @@ Never invent measurements unsupported by speech or a visible frame. Mark visual
 estimates as vague. Give a frame and visual_evidence for each visual estimate.
 Include the ingredient and its measurement in original_phrase when spoken.
 For ranges put the lower endpoint in estimated_quantity and upper in quantity_max.
-Use units such as kg, g, ml, tsp and tbsp. Leave quantity_source null for server checks.
+Use units such as kg, g, ml, tsp, tbsp, handful, bowl, glass and piece.
+Map छोटा चम्मच (chota chammach) to tsp and बड़ा चम्मच (bada chammach) to tbsp.
+Never infer tsp or tbsp from an unspecified chammach. Preserve misheard units
+such as "मूल" verbatim in the quote. Leave suggested_ml null for server checks. Do not read quantities
+from subtitles or on-screen text. Use speech and visible cooking actions.
+Leave quantity_source, spoon_count and spoon_max null for server checks.
 For blurry or obstructed evidence set confidence to low and
 write "Visual unclear - confirm by eye". Use null for unknown quantities.
 Every step needs a primary_frame_id. Every cue resolution and checkpoint needs

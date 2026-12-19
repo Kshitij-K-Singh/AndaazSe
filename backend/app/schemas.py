@@ -11,7 +11,10 @@ class IngredientItem(BaseModel):
     name: str
     original_phrase: str
     estimated_quantity: float | None = Field(default=None, gt=0, allow_inf_nan=False)
-    quantity_source: Literal["spoken", "visual", "unknown"] | None = None
+    quantity_source: Literal["spoken", "visual", "unknown", "confirmed", "audio"] | None = None
+    suggested_ml: float | None = Field(default=None, ge=0.01, le=100000)
+    spoon_count: float | None = Field(default=None, gt=0, le=1000)
+    spoon_max: float | None = Field(default=None, gt=0, le=1000)
     quantity_max: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     unit: str | None = None
     display_amount: str

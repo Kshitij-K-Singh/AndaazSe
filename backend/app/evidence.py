@@ -9,13 +9,18 @@ from .pipeline.cue_sampler import Transcript
 from .schemas import FrameManifestEntry, StructuredRecipe
 
 UNITS = {
-    "tbsp": "tbsp|tbsps|tablespoons?|बड़े चम्मच|बड़ा चम्मच|bade chamach|bada chamach",
-    "tsp": "tsp|tsps|teaspoons?|छोटे चम्मच|छोटा चम्मच|chote chamach|chota chamach",
-    "kg": "kg|kgs|kilograms?|kilos?|किलो|किलोग्राम",
+    "tbsp": "tbsp|tbsps|tablespoons?|बड़े चम्मच|बड़ा चम्मच|bad[ae] cham{1,2}ach",
+    "tsp": "tsp|tsps|teaspoons?|छोटे चम्मच|छोटा चम्मच|chh?ot[ae] cham{1,2}ach",
+    "kg": "kg|kgs|kilograms?|kilos?|किलोग्राम|किलो",
     "g": "g|gm|gms|grams?|ग्राम",
-    "ml": "ml|millilit(?:er|re)s?|एमएल|मिलीलीटर",
+    "ml": "ml|millilit(?:er|re)s?|एमएल|एम एल|मिलीलीटर|मिली लीटर",
     "l": "l|lit(?:er|re)s?|लीटर",
     "cup": "cups?|कप",
+    "handful": "handfuls?|मुट्ठी|मुट्ठियाँ|mutthi",
+    "glass": "glasses|glass|ग्लास|गिलास|gilas",
+    "bowl": "bowls?|कटोरी|katori",
+    "piece": "pieces?|pcs?|नग",
+    "paav": "पाव|paav",
     "pinch": "pinch(?:es)?|चुटकी",
 }
 NAMES = {
@@ -26,6 +31,11 @@ NAMES = {
     "almond": "almond almonds badam बादाम",
     "cashew": "cashew cashews kaju काजू",
     "salt": "salt namak नमक",
+    "flour": "flour atta आटा",
+    "rice": "rice chawal चावल",
+    "water": "water pani paani पानी",
+    "turmeric": "turmeric haldi हल्दी",
+    "cumin": "cumin jeera जीरा",
     "oil": "oil tel तेल",
 }
 NUMBERS = {
@@ -42,6 +52,22 @@ NUMBERS = {
     "चार": 4,
     "five": 5,
     "पाँच": 5,
+    "आधी": 0.5,
+    "aadha": 0.5,
+    "aadhi": 0.5,
+    "quarter": 0.25,
+    "चौथाई": 0.25,
+    "पौना": 0.75,
+    "पौनी": 0.75,
+    "pauna": 0.75,
+    "सवा": 1.25,
+    "sava": 1.25,
+    "sawa": 1.25,
+    "dedh": 1.5,
+    "ढाई": 2.5,
+    "dhai": 2.5,
+    "do sau": 200,
+    "teen sau": 300,
     "half": 0.5,
     "आधा": 0.5,
     "डेढ़": 1.5,
@@ -52,6 +78,11 @@ NUMBERS = {
     "two hundred": 200,
     "three hundred": 300,
 }
+# Handle compound fractions before matching their final number alone.
+for whole, word in enumerate(("एक", "दो", "तीन", "चार", "पाँच"), start=1):
+    for prefix, offset in (("सवा", 0.25), ("साढ़े", 0.5), ("साढे", 0.5), ("पौने", -0.25)):
+        NUMBERS[f"{prefix} {word}"] = whole + offset
+        NUMBERS[f"{prefix} {whole}"] = whole + offset
 NUMBER = r"(?:\d+(?:\.\d+)?(?:/\d+)?|" + "|".join(sorted(NUMBERS, key=len, reverse=True)) + ")"
 MEASURE = re.compile(
     rf"(?<![\w./])({NUMBER})(?:\s*(?:–|-|to|से|se)\s*({NUMBER}))?\s*("
@@ -86,7 +117,13 @@ def number(value):
 
 def amount(match):
     lo, hi, u = match.groups()
-    return Amount(number(lo), number(hi) if hi else None, unit_key(u))
+    return canonical(number(lo), number(hi) if hi else None, unit_key(u))
+
+
+def canonical(lo, hi, unit):
+    if unit == "paav":
+        return Amount(lo * 250, hi * 250 if hi else None, "g")
+    return Amount(lo, hi, unit)
 
 
 def amounts(text):
@@ -94,39 +131,111 @@ def amounts(text):
 
 
 def display(a: Amount):
-    return f"{a.low:g}" + (f"–{a.high:g}" if a.high else "") + f" {a.unit}"
+    return f"{a.low:.12g}" + (f"–{a.high:.12g}" if a.high else "") + f" {a.unit}"
+
+
+# Permit specific conversational links only. A free word window risks assigning
+# the next ingredient's amount to the preceding one.
+LINK = (
+    r"(?:(?:(?:मैंने|हमने|मैंने यहाँ|हमने यहाँ|maine|humne) )?"
+    r"(?:लिया|ली|लिए|लिये|डाला|डाली|लेंगे|liya|li|liye|dala|dali|lenge)"
+    r"(?: (?:है|हैं|hai|hain))?[ ,:]+)?"
+)
+EQUIVALENT = r"(?:(?:एक|ek|1) (?:ग्लास|गिलास|glass) (?:यानी|यानि|yaani|yani) )?"
+SPOON = re.compile(
+    rf"(?<![\w./])({NUMBER})(?:\s*(?:–|-|to|से|se)\s*({NUMBER}))?\s*"
+    r"(?:चम्मच|chamach|chammach|spoons?)(?!\w)",
+    re.I,
+)
+NEGATION = re.compile(r"^[ ,:]*(?:नहीं|नही|nahi|nahin|instead|not)(?!\w)")
+
+
+def linked_names(match, extra=""):
+    before = match.string[: match.start()].casefold()
+    after = match.string[match.end() :].casefold()
+    names = set()
+    # In an unpunctuated list, the noun in "2 tbsp ghee 200 g sugar"
+    # already belongs to the preceding amount. Exclude it from the next one.
+    if match.re in (MEASURE, SPOON):
+        preceding = list(MEASURE.finditer(before, max(0, len(before) - 80)))
+        if (
+            preceding
+            and name_key(before[preceding[-1].end() :].strip(" ,:").removeprefix("of ")) in NAMES
+        ):
+            before = ""
+    aliases = NAMES if not extra or extra in NAMES else {**NAMES, extra: extra}
+    for key, words in aliases.items():
+        variants = "|".join(map(re.escape, words.split() if key in NAMES else [words]))
+        if re.search(rf"(?<!\w)(?:{variants})[ ,:]+{LINK}{EQUIVALENT}$", before) or re.match(
+            rf"[ ,:]*(?:of |का |की |के )?(?:{variants})(?!\w| (?:का|की|के) [^ ]+ बनाने)", after
+        ):
+            names.add(key)
+    return names
+
+
+def normalized(speech):
+    return " ".join(unicodedata.normalize("NFC", speech.casefold()).split())
 
 
 def spoken_amounts(name, speech):
-    # Require a nearby ingredient name. Never count the model's own quote as proof.
     key = name_key(name)
-    aliases = NAMES[key].split() if key in NAMES else [key] if key else []
-    if not aliases:
-        return set()
-    text = " ".join(unicodedata.normalize("NFC", speech.casefold()).split())
-    names = "|".join(re.escape(a) for a in aliases)
+    text = normalized(speech)
     found = set()
     for m in MEASURE.finditer(text):
-        before, after = text[: m.start()], text[m.end() :]
-        if re.search(rf"(?<!\w)(?:{names})[ ,:]*$", before) or re.match(
-            rf"[ ,:]*(?:of |का |की |के )?(?:{names})(?!\w)", after
-        ):
-            found.add(amount(m))
+        if key not in (linked := linked_names(m, key)):
+            continue
+        suffix = text[m.end() :]
+        if len(linked) != 1 or NEGATION.match(suffix):
+            return set()
+        # "one glass, i.e. 300 ml" gives a more precise equivalent. An
+        # unintelligible unit after "i.e." is not proof of any ml amount.
+        if unit_key(m[3]) == "glass" and re.match(r"^[ ,:]*(?:यानी|यानि|yaani|yani) ", suffix):
+            continue
+        found.add(amount(m))
     return found
 
 
+MISHEARD_ML = re.compile(rf"(?<![\w./])({NUMBER})\s+(?:मूल|मूल्|mool)(?!\w)", re.I)
+
+
+def millilitre_hint(name, speech):
+    """Suggest a likely misheard unit only for a directly linked liquid."""
+    key = name_key(name)
+    if key not in ("milk", "water", "oil"):
+        return None
+    text = normalized(speech)
+    matches = [m for m in MISHEARD_ML.finditer(text) if linked_names(m, key) == {key}]
+    if len(matches) != 1 or re.search(r"नहीं|नही|\b(?:nahi|nahin|not)\b", text):
+        return None
+    if any(
+        linked_names(m, key) == {key}
+        and not (
+            unit_key(m[3]) == "glass"
+            and re.match(r"^[ ,:]*(?:यानी|यानि|yaani|yani) ", text[m.end() :])
+        )
+        for m in MEASURE.finditer(text)
+    ):
+        return None
+    value = number(matches[0][1])
+    return value if 0.01 <= value <= 100000 else None
+
+
+def spoon_hint(name, speech):
+    text = normalized(speech)
+    key = name_key(name)
+    matches = [m for m in SPOON.finditer(text) if linked_names(m, key) == {key}]
+    if len(matches) == 1 and not NEGATION.match(text[matches[0].end() :]):
+        m = matches[0]
+        return number(m[1]), number(m[2]) if m[2] else None
+    return None
+
+
 def supported(match, ingredients):
-    """Check the named ingredient too, so a sugar amount cannot authorize a salt claim."""
+    """A measurement must agree with the named ingredient if present."""
     value = amount(match)
-    adjacent = match.string[: match.start()].casefold()
-    following = match.string[match.end() :].casefold()
-    names = set()
-    for name, aliases in NAMES.items():
-        alternatives = "|".join(aliases.split())
-        if re.match(rf"[ ,:]*(?:of |का |की |के )?(?:{alternatives})(?!\w)", following) or re.search(
-            rf"(?<!\w)(?:{alternatives})[ ,:]*$", adjacent
-        ):
-            names.add(name)
+    names = linked_names(match)
+    if len(names) > 1:
+        return False
     return any(
         (not names or name_key(i.name) in names)
         and i.quantity_source != "unknown"
@@ -159,7 +268,7 @@ def assess(
         spoken = spoken_amounts(i.name, speech)
         unit = unit_key(i.unit)
         candidate = (
-            Amount(i.estimated_quantity, i.quantity_max, unit)
+            canonical(i.estimated_quantity, i.quantity_max, unit)
             if (
                 i.estimated_quantity
                 and unit
@@ -167,13 +276,17 @@ def assess(
             )
             else None
         )
+        i.spoon_count = i.spoon_max = i.suggested_ml = None
+        ml_hint = millilitre_hint(i.name, speech) if not spoken else None
         if candidate and spoken == {candidate}:
             i.quantity_source = "spoken"
             i.confidence = "high"
         elif (
             candidate
             and not spoken
+            and ml_hint is None
             and not amounts(speech)
+            and not SPOON.search(speech)
             and i.is_vague_estimate
             and i.confidence != "low"
             and (i.visual_evidence or "").strip()
@@ -187,11 +300,32 @@ def assess(
             i.quantity_source = "unknown"
             i.estimated_quantity = i.quantity_max = i.unit = None
             i.display_amount = "Confirm amount"
+            if ml_hint and (candidate is None or candidate == Amount(ml_hint, None, "ml")):
+                i.suggested_ml = ml_hint
+            elif not spoken and (hint := spoon_hint(i.name, speech)):
+                lo, hi = hint
+                if 0 < lo <= 1000 and (hi is None or lo < hi <= 1000):
+                    i.spoon_count, i.spoon_max = hint
+            if (
+                name_key(i.name) == "salt"
+                and re.search(
+                    r"(?:नमक|namak|salt) (?:स्वादानुसार|स्वाद अनुसार|swadanusar|to taste)",
+                    normalized(speech),
+                )
+                and not amounts(speech)
+                and not i.spoon_count
+            ):
+                i.display_amount = "To taste"
+                i.quantity_source = "spoken"
+                i.is_vague_estimate = True
+                i.confidence = "medium"
+                continue
             i.confidence = "low"
             issues += 1
         i.is_vague_estimate = i.quantity_source != "spoken"
         if i.quantity_source != "unknown":
-            i.unit = unit
+            i.unit = candidate.unit
+            i.estimated_quantity, i.quantity_max = candidate.low, candidate.high
             i.display_amount = display(candidate)
 
     # A rejected number must not reappear as an instruction in a different tab.

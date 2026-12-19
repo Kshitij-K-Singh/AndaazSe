@@ -19,6 +19,7 @@ import {
   processRecipe,
   reserve,
   sendFile,
+  supportsAudioReview,
 } from "../api/client";
 import { stamp } from "../api/types";
 
@@ -54,6 +55,8 @@ export function Failure({
   );
 }
 export function Upload({ onStart, demo }: Props) {
+  const [available, setAvailable] = useState(false);
+  const [review, setReview] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const [files, update] = useState<Clip[]>([]),
     [hint, setHint] = useState("");
@@ -66,6 +69,18 @@ export function Upload({ onStart, demo }: Props) {
   const batch = useRef<Batch | null>(null);
   const controller = useRef<AbortController | null>(null);
   useEffect(() => () => controller.current?.abort(), []);
+  const selected = files.length > 0;
+  useEffect(() => {
+    if (!selected) {
+      setReview(false);
+      return;
+    }
+    const ctrl = new AbortController();
+    supportsAudioReview(ctrl.signal)
+      .then(setAvailable)
+      .catch(() => {});
+    return () => ctrl.abort();
+  }, [selected]);
   const duration = files.reduce((sum, c) => sum + c.duration, 0);
   function reset() {
     setProgress({});
@@ -84,6 +99,7 @@ export function Upload({ onStart, demo }: Props) {
       if (duration + clips.reduce((sum, c) => sum + c.duration, 0) > 900)
         throw Error("The combined video must be 15 minutes or less.");
       reset();
+      setReview(false);
       update([...files, ...clips]);
     } catch (e) {
       setError(e);
@@ -122,6 +138,7 @@ export function Upload({ onStart, demo }: Props) {
           ...(await reserve(
             files.map((c) => c.file),
             hint,
+            available && review,
             ctrl.signal,
           )),
           expires,
@@ -293,6 +310,7 @@ export function Upload({ onStart, demo }: Props) {
                   aria-label={"Remove clip " + (i + 1)}
                   onClick={() => {
                     reset();
+                    setReview(false);
                     update(files.filter((f) => f !== c));
                   }}
                 >
@@ -326,8 +344,48 @@ export function Upload({ onStart, demo }: Props) {
           />
         </Collapsible.Content>
       </Collapsible.Root>
+      {available && selected && (
+        <label className="audio-consent">
+          <input
+            type="checkbox"
+            checked={review}
+            disabled={!!busy}
+            onChange={(e) => {
+              reset();
+              setReview(e.target.checked);
+            }}
+          />
+          <span>
+            Recheck unclear amounts with Gemini
+            <small>
+              Send up to three audio excerpts of 10 seconds each to Google.
+              Processing may occur outside India.
+            </small>
+          </span>
+        </label>
+      )}
       {import.meta.env.VITE_PROCESSING_NOTICE && (
         <p role="status" className="sample-note">
+          {available && selected && (
+            <label className="audio-consent">
+              <input
+                type="checkbox"
+                checked={review}
+                disabled={!!busy}
+                onChange={(e) => {
+                  reset();
+                  setReview(e.target.checked);
+                }}
+              />
+              <span>
+                Recheck unclear amounts with Gemini
+                <small>
+                  Send up to three audio excerpts of 10 seconds each to Google.
+                  Processing may occur outside India.
+                </small>
+              </span>
+            </label>
+          )}
           {import.meta.env.VITE_PROCESSING_NOTICE}
         </p>
       )}

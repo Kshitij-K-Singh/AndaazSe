@@ -2,7 +2,15 @@ import { useEffect, useState, useRef } from "react";
 import { Tabs, Tooltip } from "radix-ui";
 import { motion } from "framer-motion";
 import { Minus, Plus, Timer as Clock, UsersRound } from "lucide-react";
-import { stamp, type Ready, type Seek, type Timer } from "../api/types";
+import { AmountEditor } from "./AmountEditor";
+import {
+  stamp,
+  type Correction,
+  type Scaled,
+  type Ready,
+  type Seek,
+  type Timer,
+} from "../api/types";
 import { describe, preview, scale } from "../api/client";
 import { Decoder, Frame } from "./Decoder";
 import { useTimers } from "./Timers";
@@ -10,11 +18,13 @@ import { Copilot } from "./Copilot";
 
 function Steps({
   data,
+  amounts,
   time,
   seek,
   start,
 }: {
   data: Ready;
+  amounts?: Scaled["step_amounts"];
   time: number;
   seek: Seek;
   start: (timer: Timer) => void;
@@ -44,6 +54,11 @@ function Steps({
               </button>
             </div>
             <p>{s.instruction}</p>
+            {amounts?.[s.step_number]?.map((label, i) => (
+              <span key={i} className="chip">
+                {label}
+              </span>
+            ))}
             {s.duration_timer_sec && (
               <button
                 className="outline"
@@ -89,41 +104,77 @@ function Ingredients({
   data,
   seek,
   onServings,
+  edits,
+  updateView,
 }: {
   data: Ready;
   seek: Seek;
   onServings: (n: number) => void;
+  edits: Correction[];
+  updateView: (scaled: Scaled, edits: Correction[]) => void;
 }) {
   const recipe = data.structured_recipe;
   const [n, change] = useState(recipe.base_servings);
   const [items, setItems] = useState(recipe.ingredients);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  useEffect(() => {
+  const storageKey = "andaaz.amounts." + data.recipe_id;
+  const revision = data.stage_started_at ?? "preview";
+  const controller = useRef<AbortController | null>(null);
+  async function apply(count: number, changes: Correction[], saving = false) {
+    controller.current?.abort();
     const ctrl = new AbortController();
+    controller.current = ctrl;
+    if (!saving) setBusy(true);
     setError("");
-    if (n === recipe.base_servings) {
-      setItems(recipe.ingredients);
-      onServings(n);
-      setBusy(false);
-      return;
+    try {
+      const scaled =
+        !changes.length && count === recipe.base_servings
+          ? { ingredients: recipe.ingredients }
+          : await scale(
+              data.recipe_id,
+              count,
+              changes.length ? { corrections: changes, revision } : {},
+              ctrl.signal,
+            );
+      if (ctrl.signal.aborted) return;
+      if (saving) {
+        if (changes.length)
+          localStorage.setItem(
+            storageKey,
+            JSON.stringify({ revision, changes }),
+          );
+        else localStorage.removeItem(storageKey);
+      }
+      setItems(scaled.ingredients);
+      onServings(count);
+      updateView(scaled, changes);
+      change(count);
+    } catch (e) {
+      if (ctrl.signal.aborted) return;
+      if (saving) throw Error(describe(e));
+      setError(describe(e));
+    } finally {
+      if (!ctrl.signal.aborted) setBusy(false);
     }
-    setBusy(true);
-    scale(data.recipe_id, n, ctrl.signal)
-      .then((rows) => {
-        if (!ctrl.signal.aborted) {
-          setItems(rows);
-          onServings(n);
-        }
-      })
-      .catch((e) => {
-        if (!ctrl.signal.aborted) setError(describe(e));
-      })
-      .finally(() => {
-        if (!ctrl.signal.aborted) setBusy(false);
-      });
-    return () => ctrl.abort();
-  }, [data, recipe, n, onServings]);
+  }
+  useEffect(() => {
+    let stored: Correction[] = [];
+    try {
+      const entry = JSON.parse(localStorage.getItem(storageKey) ?? "null");
+      if (entry?.revision === revision && Array.isArray(entry.changes))
+        stored = entry.changes;
+    } catch {
+      /* Ignore a malformed browser entry. */
+    }
+    if (stored.length) void apply(recipe.base_servings, stored);
+    return () => controller.current?.abort();
+  }, [storageKey, revision]);
+  function save(index: number, edit?: Correction) {
+    const changes = edits.filter((c) => c.index !== index);
+    if (edit) changes.push(edit);
+    return apply(n, changes, true);
+  }
   return (
     <div className="paper ingredients">
       <div className="flex items-center gap-2">
@@ -131,14 +182,18 @@ function Ingredients({
         <h3>Servings</h3>
         <div className="stepper ml-auto">
           <button
-            disabled={n <= 1}
+            disabled={busy || n <= 1}
             aria-label="Decrease servings"
-            onClick={() => change(n - 1)}
+            onClick={() => void apply(n - 1, edits)}
           >
             <Minus />
           </button>
           <span className="mono">{n}</span>
-          <button aria-label="Increase servings" onClick={() => change(n + 1)}>
+          <button
+            aria-label="Increase servings"
+            disabled={busy}
+            onClick={() => void apply(n + 1, edits)}
+          >
             <Plus />
           </button>
         </div>
@@ -146,7 +201,7 @@ function Ingredients({
       {error && (
         <div role="alert" className="alert">
           {error}{" "}
-          <button onClick={() => change(recipe.base_servings)}>
+          <button onClick={() => void apply(recipe.base_servings, edits)}>
             Reset servings
           </button>
         </div>
@@ -167,19 +222,32 @@ function Ingredients({
               <button className="chip" onClick={() => seek(i.timestamp_sec)}>
                 {i.quantity_source === "unknown"
                   ? "Check video"
-                  : i.quantity_source === "spoken"
-                    ? "Spoken"
-                    : "Visual est."}{" "}
+                  : i.quantity_source === "confirmed"
+                    ? "Your amount"
+                    : i.quantity_source === "audio"
+                      ? "Audio estimate"
+                      : i.quantity_source === "spoken"
+                        ? "Spoken"
+                        : "Visual est."}{" "}
                 · {stamp(i.timestamp_sec)}
               </button>
             )}
-            <span className="mono ml-auto">
-              {!busy && !error
-                ? i.quantity_source === "unknown"
-                  ? "Confirm amount"
-                  : i.display_amount
-                : "—"}
-            </span>
+            {busy ? (
+              <span className="mono ml-auto">—</span>
+            ) : (
+              <AmountEditor
+                original={recipe.ingredients[index]}
+                index={index}
+                display={
+                  i.quantity_source === "unknown"
+                    ? "Confirm amount"
+                    : i.display_amount
+                }
+                servings={recipe.base_servings}
+                edit={edits.find((c) => c.index === index)}
+                save={(edit) => save(index, edit)}
+              />
+            )}
           </li>
         ))}
       </ul>
@@ -270,6 +338,18 @@ export function Studio({
   onServings: (n: number) => void;
 }) {
   const recipe = data.structured_recipe;
+  const [edits, setEdits] = useState<Correction[]>([]);
+  const [view, setView] = useState<Scaled>();
+  const displayData = view?.steps
+    ? {
+        ...data,
+        structured_recipe: {
+          ...recipe,
+          steps: view.steps,
+          vague_cue_resolutions: view.cues ?? recipe.vague_cue_resolutions,
+        },
+      }
+    : data;
   const video = useRef<HTMLVideoElement>(null);
   const [time, setTime] = useState(0),
     [duration, setDuration] = useState(0),
@@ -359,20 +439,44 @@ export function Studio({
         </Tabs.List>
         <Tabs.Content value={tabs[0]}>
           <Decoder
-            cues={recipe.vague_cue_resolutions}
+            cues={displayData.structured_recipe.vague_cue_resolutions}
             frames={data.frame_urls_map}
             time={time}
             seek={seek}
           />
         </Tabs.Content>
         <Tabs.Content value={tabs[1]}>
-          <Steps data={data} time={time} start={start} seek={seek} />
+          <Steps
+            data={displayData}
+            amounts={view?.step_amounts}
+            time={time}
+            start={start}
+            seek={seek}
+          />
         </Tabs.Content>
         <Tabs.Content value={tabs[2]} forceMount hidden={tab !== tabs[2]}>
-          <Ingredients data={data} seek={seek} onServings={onServings} />
+          <Ingredients
+            edits={edits}
+            updateView={(scaled, changes) => {
+              setView(scaled);
+              setEdits(changes);
+            }}
+            data={data}
+            seek={seek}
+            onServings={onServings}
+          />
         </Tabs.Content>
       </Tabs.Root>
       <Copilot
+        key={JSON.stringify(edits)}
+        edits={
+          edits.length
+            ? {
+                corrections: edits,
+                revision: data.stage_started_at ?? "preview",
+              }
+            : {}
+        }
         id={data.recipe_id}
         guided={data.guided_demo}
         open={open}

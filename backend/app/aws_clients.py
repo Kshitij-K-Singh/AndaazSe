@@ -65,12 +65,16 @@ class AwsClients:
     def embedder(self):
         return self.gemini if self.settings.llm_provider == "gemini" else self.bedrock
 
-    def create_upload(self, session_id: str, content_type: str, size: int, dish_hint=None):
+    def create_upload(
+        self, session_id: str, content_type: str, size: int, dish_hint=None, *, audio_review=False
+    ):
         file = {"content_type": content_type, "file_size_bytes": size}
-        result = self.create_batch_upload(session_id, [file], dish_hint)
+        result = self.create_batch_upload(session_id, [file], dish_hint, audio_review=audio_review)
         return {"recipe_id": result["recipe_id"], **result["uploads"][0]}
 
-    def create_batch_upload(self, session_id: str, clips: list[dict], dish_hint=None):
+    def create_batch_upload(
+        self, session_id: str, clips: list[dict], dish_hint=None, *, audio_review=False
+    ):
         if not 1 <= len(clips) <= MAX_CLIPS:
             raise ValueError(f"Choose 1 to {MAX_CLIPS} videos for one recipe.")
         rid = "rec_" + secrets.token_urlsafe(12)
@@ -103,6 +107,7 @@ class AwsClients:
                 "video_s3_key": video,
                 **({"source_clips": sources} if batch else {}),
                 "dish_hint": dish_hint,
+                "audio_review": audio_review,
                 "status": "UPLOADING",
                 "attempt": 0,
                 "status_detail": "Waiting for upload",

@@ -1,0 +1,11 @@
+{
+  "basis": "Anonymous transcript excerpts from the two-minute halwa demo, matched to the manual halwa reference. No images or model calls. Each sample is an ingredient phrase, not a full extraction run.",
+  "samples": [
+    {"name":"carrot","speech":"मैंने लिया है 1.5 किलो गाजर इसे मैंने घिस लिया है"},
+    {"name":"sugar","speech":"चीनी मैंने लिया है 200g ये मैंने मोटे वाले चीनी उसे किए हैं"},
+    {"name":"milk","speech":"दूध मैंने लिया है एक ग्लास यानी 300 मूल"},
+    {"name":"cashew","speech":"तो मैंने लिया 25g काजू उसे ऐसे थोड़ा सा तोड़ लिया है"},
+    {"name":"almond","speech":"या काट लें 25g बादाम उसे ऐसे लम्बे शेप में काट लें"},
+    {"name":"ghee","speech":"और घी मैंने लिया है 2 से 3 चम्मच गाजर का हलवा बनाने में"}
+  ]
+}

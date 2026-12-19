@@ -1,4 +1,4 @@
-import type { Answer, Chat, Ingredient, RecordData } from "./types";
+import type { Answer, Chat, Edits, Scaled, RecordData } from "./types";
 
 const base = import.meta.env.VITE_API_URL?.replace(/\/$/, "") ?? "";
 export const preview = import.meta.env.DEV && !base;
@@ -59,20 +59,28 @@ export async function getRecipe(id: string, signal?: AbortSignal) {
   if (preview) {
     if (id !== "demo")
       throw new ApiError("Only the demo is available in local preview.");
-    return (await import("./sample")).demo;
+    return (await import("./sample")).previewRecipe();
   }
   return call<RecordData>(encodeURIComponent(id), undefined, signal);
 }
-export async function scale(id: string, count: number, signal?: AbortSignal) {
+export async function scale(
+  id: string,
+  count: number,
+  edits: Edits,
+  signal?: AbortSignal,
+): Promise<Scaled> {
   if (preview && id === "demo")
-    return (await import("./sample")).scaleSample(count);
-  return (
-    await call<{ ingredients: Ingredient[] }>(
-      encodeURIComponent(id) + "/scale",
-      { target_servings: count },
-      signal,
-    )
-  ).ingredients;
+    return (await import("./sample")).sampleView(count, edits.corrections);
+  return call<Scaled>(
+    encodeURIComponent(id) + "/scale",
+    { target_servings: count, ...edits },
+    signal,
+  );
+}
+export async function supportsAudioReview(signal: AbortSignal) {
+  if (preview) return false;
+  const res = await fetch(base + "/health", { signal });
+  return res.ok && (await res.json()).audio_review === true;
 }
 export async function chat(id: string, body: Chat, signal: AbortSignal) {
   if (preview && id === "demo") return (await import("./sample")).reply(body);
@@ -84,6 +92,7 @@ type Reservation = { recipe_id: string } & (Upload | { uploads: Upload[] });
 export async function reserve(
   files: File[],
   hint: string,
+  audioReview: boolean,
   signal: AbortSignal,
 ) {
   if (preview)
@@ -99,6 +108,7 @@ export async function reserve(
     "upload-url",
     {
       ...(clips.length === 1 ? clips[0] : { clips }),
+      ...(audioReview ? { audio_review: true } : {}),
       dish_hint: hint.trim() || undefined,
     },
     signal,
