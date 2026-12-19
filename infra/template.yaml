@@ -209,12 +209,19 @@ Resources:
       MemorySize: 1024
       Timeout: 29
       Events:
-        Routes:
+        # Leave OPTIONS unmatched so HTTP API handles browser preflight requests.
+        ReadRoutes:
           Type: HttpApi
           Properties:
             ApiId: !Ref HttpApi
             Path: /{proxy+}
-            Method: ANY
+            Method: GET
+        WriteRoutes:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /{proxy+}
+            Method: POST
       Policies:
         - Statement:
             - Effect: Allow
