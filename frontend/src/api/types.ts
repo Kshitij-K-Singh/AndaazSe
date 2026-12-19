@@ -49,6 +49,8 @@ export type Recipe = {
 };
 export type RecordData = {
   recipe_id: string;
+  demo_credit?: string | null;
+  guided_demo?: boolean;
   status: string;
   status_detail?: string;
   error_message?: string;

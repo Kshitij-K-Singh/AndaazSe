@@ -15,6 +15,7 @@ from . import quotas
 from .aws_clients import MAX_BYTES, AwsClients
 from .config import Settings
 from .copilot import copilot_agent
+from .copilot.guided import guided_reply
 from .copilot.tools import scale_ingredients
 from .pipeline.media import MAX_CLIPS
 from .schemas import CopilotResponse, StructuredRecipe
@@ -135,6 +136,8 @@ def public_recipe(aws, item):
     return {
         "recipe_id": item["recipe_id"],
         "status": item["status"],
+        "demo_credit": item.get("demo_credit"),
+        "guided_demo": item.get("guided_demo", False),
         "status_detail": item.get("status_detail"),
         "stage_started_at": item["stage_started_at"],
         "video_playback_url": aws.signed_get(video) if ready and video else None,
@@ -202,6 +205,8 @@ def get_recipe(rid: str, session: Session, aws: AWS):
 def chat(rid: str, body: ChatRequest, session: Session, aws: AWS):
     item = owned(aws, rid, session, ready=True)
     quotas.consume(aws.table, str(session), "chats")
+    if item["recipe_id"] == aws.settings.demo_recipe_id and item.get("guided_demo"):
+        return guided_reply(aws, item, body)
     return copilot_agent.chat(aws, item, body)
 
 

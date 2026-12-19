@@ -262,3 +262,28 @@ def test_http_gateway_health_event(client):
         runner.get_loop()
         result = api_main.handler(event, None)
     assert result["statusCode"] == 200 and json.loads(result["body"])["status"] == "ok"
+
+
+def test_guided_demo_uses_only_reviewed_data(client, ready, aws, monkeypatch):
+    aws.table.update_item(
+        Key=key("demo"),
+        UpdateExpression="SET guided_demo = :yes, demo_credit = :credit",
+        ExpressionAttributeValues={":yes": True, ":credit": "Cook"},
+    )
+    monkeypatch.setattr(copilot_agent, "chat", Mock(side_effect=AssertionError))
+    item = client.get("/recipes/demo").json()
+    assert item["guided_demo"] and item["demo_credit"] == "Cook"
+
+    def ask(query):
+        response = client.post("/recipes/demo/chat", json={"message": query})
+        assert response.status_code == 200
+        return response.json()
+
+    reply = ask("Step 2")
+    assert "Deep red" in reply["answer"]
+    assert reply["citations"][0]["timestamp_sec"] == 15
+    assert reply["suggested_timer"]["seconds"] == 45
+    assert "scale_ingredients" in ask("6 servings")["tools_used"]
+    assert "milk powder" in ask("What can I substitute for khoya?")["answer"].lower()
+    assert not ask("I have a nut allergy, what about step 2?")["citations"]
+    assert not ask("What about another recipe?")["citations"]

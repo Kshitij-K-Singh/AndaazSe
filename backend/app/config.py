@@ -16,8 +16,12 @@ class Settings:
     fallback_model_id: str | None = None
     guardrail_id: str | None = None
     guardrail_version: str | None = None
+    llm_provider: str = "bedrock"
+    gemini_api_key_secret_arn: str | None = None
 
     def __post_init__(self):
+        if self.llm_provider not in ("bedrock", "gemini"):
+            raise ValueError("LLM_PROVIDER must be 'bedrock' or 'gemini'.")
         if bool(self.guardrail_id) != bool(self.guardrail_version):
             raise ValueError("Configure both guardrail ID and version or neither.")
         if self.guardrail_version and not (
@@ -39,4 +43,6 @@ class Settings:
             guardrail_version=os.getenv("GUARDRAIL_VERSION") or None,
             worker_name=os.getenv("WORKER_FUNCTION_NAME"),
             copilot_model_id=os.environ["COPILOT_MODEL_ID"],
+            llm_provider=os.getenv("LLM_PROVIDER", "bedrock").strip().lower(),
+            gemini_api_key_secret_arn=os.getenv("GEMINI_API_KEY_SECRET_ARN") or None,
         )

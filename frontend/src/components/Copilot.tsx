@@ -13,6 +13,7 @@ import {
 
 type Props = {
   id: string;
+  guided?: boolean;
   open: boolean;
   setOpen: (v: boolean) => void;
   time: number;
@@ -36,7 +37,16 @@ function inline(text: string, seek: Seek) {
     );
   });
 }
-export function Copilot({ id, open, setOpen, time, step, start, seek }: Props) {
+export function Copilot({
+  id,
+  guided,
+  open,
+  setOpen,
+  time,
+  step,
+  start,
+  seek,
+}: Props) {
   const [history, setHistory] = useState<Exchange[]>([]);
   const [draft, edit] = useState(""),
     [pending, send] = useState(""),
@@ -121,6 +131,12 @@ export function Copilot({ id, open, setOpen, time, step, start, seek }: Props) {
               </Dialog.Close>
             </header>
             <div className="conversation" ref={scroll} aria-live="polite">
+              {guided && (
+                <p className="sample-note">
+                  Guided demo · Answers come from the annotated recipe and
+                  cooking tools. Try a suggested question or a step number.
+                </p>
+              )}
               {preview && (
                 <p className="sample-note">Local preview · Sample answers</p>
               )}

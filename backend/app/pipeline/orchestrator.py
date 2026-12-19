@@ -11,6 +11,7 @@ from ..aws_clients import AwsClients
 from ..evidence import assess, name_key
 from ..guardrails import SAFETY_NOTE, PolicyBlock, screen, unsafe
 from ..model_errors import MODEL_ERRORS
+from ..providers import resolve_gemini_api_key
 from ..validation import validate_recipe
 from .cue_sampler import detect_cues, extract_frames, parse_transcript, plan_frames
 from .media import InvalidClip, join_clips, probe
@@ -135,6 +136,11 @@ def reviewed_recipe(aws, transcript, frames, directory, duration, hint, cuts):
             hint,
             cuts,
             secondary=secondary,
+            gemini_api_key=(
+                resolve_gemini_api_key(settings, aws.session)
+                if settings.llm_provider == "gemini"
+                else None
+            ),
         )
         raw = draft.model_dump_json(exclude_none=True)
         screen(aws, "OUTPUT", raw)

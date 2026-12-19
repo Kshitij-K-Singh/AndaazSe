@@ -41,15 +41,28 @@ def check(aws: AwsClients, api_url: str):
         aws.table.delete_item(Key=key(rid))
     print("DynamoDB conditional update passed")
 
-    result = aws.bedrock.converse(
-        modelId=settings.copilot_model_id,
-        messages=[{"role": "user", "content": [{"text": "Reply with OK."}]}],
-        inferenceConfig={"maxTokens": 16, "temperature": 0.0},
-    )
-    if not any(block.get("text") for block in result["output"]["message"]["content"]):
-        raise RuntimeError("No text from the Copilot model")
-    embed(aws.bedrock, settings.embed_model_id, "Roast the carrots.")
-    print("Bedrock chat and 512-dimensional embeddings passed")
+    if settings.llm_provider == "gemini":
+        from google.genai import types
+
+        reply = aws.gemini.models.generate_content(
+            model=settings.copilot_model_id,
+            contents="Reply with OK.",
+            config=types.GenerateContentConfig(max_output_tokens=64, temperature=0.0),
+        )
+        if not (reply.text or "").strip():
+            raise RuntimeError("No text from the Gemini Copilot model")
+        embed(aws.embedder, settings.embed_model_id, "Roast the carrots.")
+        print("Gemini chat and 512-dimensional embeddings passed")
+    else:
+        result = aws.bedrock.converse(
+            modelId=settings.copilot_model_id,
+            messages=[{"role": "user", "content": [{"text": "Reply with OK."}]}],
+            inferenceConfig={"maxTokens": 16, "temperature": 0.0},
+        )
+        if not any(block.get("text") for block in result["output"]["message"]["content"]):
+            raise RuntimeError("No text from the Copilot model")
+        embed(aws.embedder, settings.embed_model_id, "Roast the carrots.")
+        print("Bedrock chat and 512-dimensional embeddings passed")
 
     with urlopen(api_url.rstrip("/") + "/health", timeout=25) as response:
         health = json.load(response)

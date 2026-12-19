@@ -11,7 +11,7 @@ from strands.types.exceptions import (
 
 from .guardrails import PolicyBlock
 
-MODEL_ERRORS = (
+MODEL_ERRORS: tuple[type[Exception], ...] = (
     BotoCoreError,
     ClientError,
     TimeoutError,
@@ -22,6 +22,12 @@ MODEL_ERRORS = (
     ModelThrottledException,
     StructuredOutputException,
 )
+try:
+    from google.genai.errors import APIError as GeminiAPIError
+
+    MODEL_ERRORS += (GeminiAPIError,)
+except ImportError:
+    pass
 
 
 def check_stop(result):

@@ -79,7 +79,40 @@ def build_chunks(recipe: StructuredRecipe, transcript: Transcript, duration: flo
     return chunks
 
 
+def _normalize_vector(values) -> np.ndarray:
+    vector = np.asarray(values, dtype=np.float32)
+    if vector.shape != (512,) or not np.isfinite(vector).all():
+        raise ValueError("Invalid embedding")
+    norm = float(np.linalg.norm(vector))
+    if norm <= 0:
+        raise ValueError("Invalid embedding")
+    return vector / norm
+
+
+def _gemini_embed_batch(client, model_id: str, texts: list[str]) -> list[np.ndarray]:
+    from google.genai import types
+
+    vectors = []
+    for start in range(0, len(texts), 100):
+        batch = texts[start : start + 100]
+        # Wrap each string as its own Content so multimodal models like gemini-embedding-2
+        # return one vector per item rather than aggregating the list into one document.
+        contents = [types.Content(parts=[types.Part(text=t)]) for t in batch]
+        response = client.models.embed_content(
+            model=model_id,
+            contents=contents,
+            config=types.EmbedContentConfig(output_dimensionality=512),
+        )
+        embeddings = response.embeddings or []
+        if len(embeddings) != len(batch):
+            raise ValueError("Invalid embedding")
+        vectors.extend(_normalize_vector(item.values) for item in embeddings)
+    return vectors
+
+
 def embed(client, model_id: str, text: str) -> np.ndarray:
+    if model_id.startswith("gemini-"):
+        return _gemini_embed_batch(client, model_id, [text])[0]
     response = client.invoke_model(
         modelId=model_id,
         contentType="application/json",
@@ -94,13 +127,19 @@ def embed(client, model_id: str, text: str) -> np.ndarray:
 
 
 def write_index(aws: AwsClients, rid: str, chunks: list[dict]) -> dict:
-    client = aws.bedrock
+    client = aws.embedder
+    if aws.settings.embed_model_id.startswith("gemini-"):
+        vectors = _gemini_embed_batch(
+            client, aws.settings.embed_model_id, [chunk["search_text"] for chunk in chunks]
+        )
+        matrix = np.stack(vectors)
+    else:
 
-    def vector(chunk):
-        return embed(client, aws.settings.embed_model_id, chunk["search_text"])
+        def vector(chunk):
+            return embed(client, aws.settings.embed_model_id, chunk["search_text"])
 
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        matrix = np.stack(list(pool.map(vector, chunks)))
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            matrix = np.stack(list(pool.map(vector, chunks)))
     buffer = io.BytesIO()
     np.save(buffer, matrix, allow_pickle=False)
     prefix = f"indexes/{rid}/"

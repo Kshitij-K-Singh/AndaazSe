@@ -94,7 +94,7 @@ def recipe_tools(aws, recipe, matrix, chunks, used: list[str], results=None):
         record("search_recipe_memory")
         if not query.strip() or len(query) > 1000:
             return []
-        vector = embed(aws.bedrock, aws.settings.embed_model_id, query)
+        vector = embed(aws.embedder, aws.settings.embed_model_id, query)
         return search(matrix, chunks, vector, top_k)
 
     @tool

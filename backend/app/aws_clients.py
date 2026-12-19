@@ -41,7 +41,10 @@ class AwsClients:
         self.settings = settings
         self.session = boto3.Session(region_name=settings.region)
         self.table = self.session.resource("dynamodb").Table(settings.table)
-        self.s3 = self.session.client("s3", config=Config(signature_version="s3v4"))
+        # The global S3 hostname can redirect preflight requests on new buckets.
+        self.s3 = self.session.client(
+            "s3", config=Config(signature_version="s3v4", s3={"addressing_style": "virtual"})
+        )
         self.bucket = settings.bucket
 
     @cached_property
@@ -51,6 +54,16 @@ class AwsClients:
     @cached_property
     def bedrock(self):
         return self.session.client("bedrock-runtime", config=BEDROCK_CONFIG)
+
+    @cached_property
+    def gemini(self):
+        from .providers import build_gemini_client, resolve_gemini_api_key
+
+        return build_gemini_client(resolve_gemini_api_key(self.settings, self.session))
+
+    @cached_property
+    def embedder(self):
+        return self.gemini if self.settings.llm_provider == "gemini" else self.bedrock
 
     def create_upload(self, session_id: str, content_type: str, size: int, dish_hint=None):
         file = {"content_type": content_type, "file_size_bytes": size}

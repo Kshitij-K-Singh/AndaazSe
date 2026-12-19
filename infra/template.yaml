@@ -9,14 +9,22 @@ Parameters:
     AllowedPattern: 'https://[a-zA-Z0-9.-]+|http://localhost:[0-9]+'
   SynthesisModelId:
     Type: String
-    AllowedPattern: 'apac\..+'
+    AllowedPattern: 'apac\..+|gemini-[a-zA-Z0-9.-]+'
   CopilotModelId:
     Type: String
-    AllowedPattern: 'apac\..+'
+    AllowedPattern: 'apac\..+|gemini-[a-zA-Z0-9.-]+'
   FallbackModelId:
     Type: String
     Default: ''
-    AllowedPattern: '(|apac\.[a-zA-Z0-9.:-]+)'
+    AllowedPattern: '(|apac\.[a-zA-Z0-9.:-]+|gemini-[a-zA-Z0-9.-]+)'
+  LlmProvider:
+    Type: String
+    Default: bedrock
+    AllowedValues: [bedrock, gemini]
+  GeminiApiKeySecretArn:
+    Type: String
+    Default: ''
+    AllowedPattern: '(|arn:aws[a-z-]*:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[a-zA-Z0-9/_+=.@-]+)'
   GuardrailId:
     Type: String
     Default: ''
@@ -31,14 +39,20 @@ Parameters:
     Type: String
     Default: demo
 Conditions:
+  UseBedrock: !Equals [!Ref LlmProvider, bedrock]
   UseFallback: !Not [!Equals [!Ref FallbackModelId, '']]
+  UseBedrockFallback: !And [!Condition UseBedrock, !Condition UseFallback]
   UseGuardrail: !Not [!Equals [!Ref GuardrailId, '']]
+  UseBedrockGuardrail: !And [!Condition UseBedrock, !Condition UseGuardrail]
+  UseGeminiSecret: !And [!Equals [!Ref LlmProvider, gemini], !Not [!Equals [!Ref GeminiApiKeySecretArn, '']]]
 Globals:
   Function:
     Environment:
       Variables:
         BUCKET: !Ref Media
         TABLE: !Ref Recipes
+        LLM_PROVIDER: !Ref LlmProvider
+        GEMINI_API_KEY_SECRET_ARN: !Ref GeminiApiKeySecretArn
         SYNTHESIS_MODEL_ID: !Ref SynthesisModelId
         COPILOT_MODEL_ID: !Ref CopilotModelId
         FALLBACK_MODEL_ID: !Ref FallbackModelId
@@ -143,6 +157,12 @@ Resources:
                   'transcribe:OutputBucketName': !Ref Media
                 StringLike:
                   'transcribe:OutputKey': 'transcripts/rec_*.json'
+            # Transcribe probes the destination before accepting a job.
+            - Effect: Allow
+              Action: s3:PutObject
+              Resource:
+                - !Sub '${Media.Arn}/.write_access_check_file.temp'
+                - !Sub '${Media.Arn}/transcripts/.write_access_check_file.temp'
             - Effect: Allow
               Action: transcribe:GetTranscriptionJob
               Resource: !Sub 'arn:${AWS::Partition}:transcribe:${AWS::Region}:${AWS::AccountId}:transcription-job/andaaz-*'
@@ -160,26 +180,35 @@ Resources:
                 - !Sub '${Media.Arn}/transcripts/rec_*.json'
                 - !Sub '${Media.Arn}/frames/rec_*/*'
                 - !Sub '${Media.Arn}/indexes/rec_*/*'
-            - Effect: Allow
-              Action: [bedrock:InvokeModel, bedrock:InvokeModelWithResponseStream]
-              Resource:
-                - !Sub 'arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/${SynthesisModelId}'
-                - !Sub
-                  - 'arn:${AWS::Partition}:bedrock:*::foundation-model/${BaseModel}'
-                  - BaseModel: !Select [1, !Split ['apac.', !Ref SynthesisModelId]]
-                - !Sub 'arn:${AWS::Partition}:bedrock:${AWS::Region}::foundation-model/${EmbedModelId}'
-                - !If
-                  - UseFallback
-                  - !Sub 'arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/${FallbackModelId}'
-                  - !Ref AWS::NoValue
-                - !If
-                  - UseFallback
+            - !If
+              - UseBedrock
+              - Effect: Allow
+                Action: [bedrock:InvokeModel, bedrock:InvokeModelWithResponseStream]
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/${SynthesisModelId}'
                   - !Sub
                     - 'arn:${AWS::Partition}:bedrock:*::foundation-model/${BaseModel}'
-                    - BaseModel: !Select [1, !Split ['apac.', !Ref FallbackModelId]]
-                  - !Ref AWS::NoValue
+                    - BaseModel: !Select [1, !Split ['apac.', !If [UseBedrock, !Ref SynthesisModelId, 'apac.unused']]]
+                  - !Sub 'arn:${AWS::Partition}:bedrock:${AWS::Region}::foundation-model/${EmbedModelId}'
+                  - !If
+                    - UseBedrockFallback
+                    - !Sub 'arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/${FallbackModelId}'
+                    - !Ref AWS::NoValue
+                  - !If
+                    - UseBedrockFallback
+                    - !Sub
+                      - 'arn:${AWS::Partition}:bedrock:*::foundation-model/${BaseModel}'
+                      - BaseModel: !Select [1, !Split ['apac.', !If [UseBedrockFallback, !Ref FallbackModelId, 'apac.unused']]]
+                    - !Ref AWS::NoValue
+              - !Ref AWS::NoValue
             - !If
-              - UseGuardrail
+              - UseGeminiSecret
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref GeminiApiKeySecretArn
+              - !Ref AWS::NoValue
+            - !If
+              - UseBedrockGuardrail
               - Effect: Allow
                 Action: bedrock:ApplyGuardrail
                 Resource: !Sub 'arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:guardrail/${GuardrailId}'
@@ -238,6 +267,12 @@ Resources:
                   'transcribe:OutputBucketName': !Ref Media
                 StringLike:
                   'transcribe:OutputKey': 'transcripts/rec_*.json'
+            # Transcribe probes the destination before accepting a job.
+            - Effect: Allow
+              Action: s3:PutObject
+              Resource:
+                - !Sub '${Media.Arn}/.write_access_check_file.temp'
+                - !Sub '${Media.Arn}/transcripts/.write_access_check_file.temp'
             - Effect: Allow
               Action: transcribe:GetTranscriptionJob
               Resource: !Sub 'arn:${AWS::Partition}:transcribe:${AWS::Region}:${AWS::AccountId}:transcription-job/andaaz-*'
@@ -253,26 +288,35 @@ Resources:
                 - !Sub '${Media.Arn}/raw/rec_*/video.*'
                 - !Sub '${Media.Arn}/raw/rec_*/clips/*'
                 - !Sub '${Media.Arn}/transcripts/rec_*.json'
-            - Effect: Allow
-              Action: [bedrock:InvokeModel, bedrock:InvokeModelWithResponseStream]
-              Resource:
-                - !Sub 'arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/${CopilotModelId}'
-                - !Sub
-                  - 'arn:${AWS::Partition}:bedrock:*::foundation-model/${BaseModel}'
-                  - BaseModel: !Select [1, !Split ['apac.', !Ref CopilotModelId]]
-                - !Sub 'arn:${AWS::Partition}:bedrock:${AWS::Region}::foundation-model/${EmbedModelId}'
-                - !If
-                  - UseFallback
-                  - !Sub 'arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/${FallbackModelId}'
-                  - !Ref AWS::NoValue
-                - !If
-                  - UseFallback
+            - !If
+              - UseBedrock
+              - Effect: Allow
+                Action: [bedrock:InvokeModel, bedrock:InvokeModelWithResponseStream]
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/${CopilotModelId}'
                   - !Sub
                     - 'arn:${AWS::Partition}:bedrock:*::foundation-model/${BaseModel}'
-                    - BaseModel: !Select [1, !Split ['apac.', !Ref FallbackModelId]]
-                  - !Ref AWS::NoValue
+                    - BaseModel: !Select [1, !Split ['apac.', !If [UseBedrock, !Ref CopilotModelId, 'apac.unused']]]
+                  - !Sub 'arn:${AWS::Partition}:bedrock:${AWS::Region}::foundation-model/${EmbedModelId}'
+                  - !If
+                    - UseBedrockFallback
+                    - !Sub 'arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/${FallbackModelId}'
+                    - !Ref AWS::NoValue
+                  - !If
+                    - UseBedrockFallback
+                    - !Sub
+                      - 'arn:${AWS::Partition}:bedrock:*::foundation-model/${BaseModel}'
+                      - BaseModel: !Select [1, !Split ['apac.', !If [UseBedrockFallback, !Ref FallbackModelId, 'apac.unused']]]
+                    - !Ref AWS::NoValue
+              - !Ref AWS::NoValue
             - !If
-              - UseGuardrail
+              - UseGeminiSecret
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref GeminiApiKeySecretArn
+              - !Ref AWS::NoValue
+            - !If
+              - UseBedrockGuardrail
               - Effect: Allow
                 Action: bedrock:ApplyGuardrail
                 Resource: !Sub 'arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:guardrail/${GuardrailId}'

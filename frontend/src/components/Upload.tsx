@@ -326,6 +326,11 @@ export function Upload({ onStart, demo }: Props) {
           />
         </Collapsible.Content>
       </Collapsible.Root>
+      {import.meta.env.VITE_PROCESSING_NOTICE && (
+        <p role="status" className="sample-note">
+          {import.meta.env.VITE_PROCESSING_NOTICE}
+        </p>
+      )}
       {preview && !!files.length && (
         <p className="sample-note">
           Local preview · Your clips stay on this device. Connect the recipe API

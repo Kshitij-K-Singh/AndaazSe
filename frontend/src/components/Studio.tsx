@@ -331,6 +331,12 @@ export function Studio({
           ))}
         </div>
         {dock}
+        {data.demo_credit && (
+          <p className="sample-note">
+            {data.demo_credit}
+            {data.guided_demo && " · Manually annotated"}
+          </p>
+        )}
         {preview && (
           <p className="sample-note">
             Local sample · Kabita’s Kitchen video · Manually annotated
@@ -368,6 +374,7 @@ export function Studio({
       </Tabs.Root>
       <Copilot
         id={data.recipe_id}
+        guided={data.guided_demo}
         open={open}
         setOpen={setOpen}
         time={time}

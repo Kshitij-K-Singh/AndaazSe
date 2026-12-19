@@ -22,6 +22,7 @@ from ..guardrails import (
 )
 from ..model_errors import MODEL_ERRORS, check_stop
 from ..pipeline.rag_indexer import read_index
+from ..providers import build_gemini_model, resolve_gemini_api_key
 from ..schemas import CopilotOut, CopilotResponse, RagCitation, StructuredRecipe
 from .tools import recipe_tools
 
@@ -196,18 +197,29 @@ def checked_chat(aws, item, request, started):
 
 
 def ask_model(aws, model_id, recipe, matrix, chunks, recipe_json, body, used, results, secondary):
-    model = BedrockModel(
-        model_id=model_id,
-        region_name=aws.settings.region,
-        temperature=0.2,
-        max_tokens=1000,
-        streaming=False,
-        boto_client_config=Config(
-            connect_timeout=2,
+    if aws.settings.llm_provider == "gemini":
+        model = build_gemini_model(
+            resolve_gemini_api_key(aws.settings, aws.session),
+            model_id,
+            temperature=0.2,
+            max_tokens=4096,
             read_timeout=6 if secondary else 10,
-            retries={"mode": "standard", "total_max_attempts": 1 if secondary else 3},
-        ),
-    )
+            total_max_attempts=1 if secondary else 3,
+            thinking_level="MINIMAL",
+        )
+    else:
+        model = BedrockModel(
+            model_id=model_id,
+            region_name=aws.settings.region,
+            temperature=0.2,
+            max_tokens=1000,
+            streaming=False,
+            boto_client_config=Config(
+                connect_timeout=2,
+                read_timeout=6 if secondary else 10,
+                retries={"mode": "standard", "total_max_attempts": 1 if secondary else 3},
+            ),
+        )
     agent = Agent(
         model=model,
         tools=recipe_tools(aws, recipe, matrix, chunks, used, results),

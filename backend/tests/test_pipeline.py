@@ -42,6 +42,9 @@ def upload(aws, data=b"video", ext="mp4"):
 def test_policy_and_expiry(aws):
     result = aws.create_upload("owner", "video/webm", MAX_BYTES)
     form = result["upload"]["fields"]
+    regional = f"https://{aws.bucket}.s3.{aws.settings.region}.amazonaws.com/"
+    assert result["upload"]["url"] == regional
+    assert aws.signed_get(result["video_s3_key"]).startswith(regional)
     policy = json.loads(base64.b64decode(form["policy"]))
     assert ["content-length-range", 1, MAX_BYTES] in policy["conditions"]
     assert {"Content-Type": "video/webm"} in policy["conditions"]

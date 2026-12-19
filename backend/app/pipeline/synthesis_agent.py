@@ -11,6 +11,7 @@ from ..aws_clients import BEDROCK_CONFIG
 from ..config import Settings
 from ..guardrails import PolicyBlock
 from ..model_errors import check_stop
+from ..providers import build_gemini_model, resolve_gemini_api_key
 from ..schemas import FrameManifestEntry, StructuredRecipe
 from .cue_sampler import Transcript
 
@@ -27,8 +28,13 @@ Use units such as kg, g, ml, tsp and tbsp. Leave quantity_source null for server
 For blurry or obstructed evidence set confidence to low and
 write "Visual unclear - confirm by eye". Use null for unknown quantities.
 Every step needs a primary_frame_id. Every cue resolution and checkpoint needs
-a frame_id. Copy these IDs exactly from the supplied labels. Use video seconds
-within the given duration and number steps from 1 in chronological order.
+a frame_id. Copy these IDs exactly from the supplied labels. For any cue
+resolution or sensory checkpoint, set timestamp_sec to the cited frame's t=
+timestamp (or within 3 seconds of it). For an ingredient, set frame_id to null
+unless a supplied frame's t= timestamp is within 3 seconds of the ingredient's
+timestamp_sec. Never invent frame IDs or attach a frame more than 3 seconds
+away. Use video seconds within the given duration and number steps from 1 in
+chronological order.
 Keep cooking timer lengths separate from video timestamps.
 Clip starts mark cuts between recordings of the same recipe. The cook may have
 skipped time or steps. Never infer elapsed cooking time or unseen actions from
@@ -50,15 +56,27 @@ def synthesize(
     clip_starts: list[float] | None = None,
     *,
     secondary: bool = False,
+    gemini_api_key: str | None = None,
 ) -> StructuredRecipe:
-    model = BedrockModel(
-        model_id=settings.synthesis_model_id,
-        region_name=settings.region,
-        temperature=0.1,
-        max_tokens=5000,
-        streaming=False,
-        boto_client_config=BEDROCK_CONFIG,
-    )
+    if settings.llm_provider == "gemini":
+        model = build_gemini_model(
+            gemini_api_key or resolve_gemini_api_key(settings),
+            settings.synthesis_model_id,
+            temperature=0.1,
+            max_tokens=12000,
+            read_timeout=180,
+            total_max_attempts=3,
+            thinking_level="LOW",
+        )
+    else:
+        model = BedrockModel(
+            model_id=settings.synthesis_model_id,
+            region_name=settings.region,
+            temperature=0.1,
+            max_tokens=5000,
+            streaming=False,
+            boto_client_config=BEDROCK_CONFIG,
+        )
 
     # Botocore owns the three throttling attempts. Do not multiply them in Strands.
     def agent():
