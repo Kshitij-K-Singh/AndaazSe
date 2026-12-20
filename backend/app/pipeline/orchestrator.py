@@ -1,11 +1,18 @@
 """Run the pipeline after a successful Transcribe job."""
 
 import json
+import logging
 import subprocess
 import tempfile
 from collections import Counter
 from dataclasses import replace
 from pathlib import Path
+
+from strands.types.exceptions import (
+    MaxTokensReachedException,
+    ModelThrottledException,
+    StructuredOutputException,
+)
 
 from ..aws_clients import AwsClients
 from ..evidence import assess, name_key
@@ -18,6 +25,9 @@ from .cue_sampler import detect_cues, extract_frames, parse_transcript, plan_fra
 from .media import InvalidClip, join_clips, probe
 from .rag_indexer import build_chunks, write_index
 from .synthesis_agent import SynthesisError, synthesize
+from .transcript_ingredients import extract_transcript_ingredients, merge_transcript_ingredients
+
+LOG = logging.getLogger(__name__)
 
 
 def playback_proxy(aws, rid, video):
@@ -84,8 +94,8 @@ def extract(aws, item, directory):
 
 def choose_review(primary, secondary, transcript, frames, cuts):
     """Prefer a better-supported draft, never average two conflicting estimates."""
-    first, first_issues = primary
-    second, second_issues = secondary
+    first, first_issues, first_checked = primary
+    second, second_issues, second_checked = secondary
     names = Counter(name_key(i.name) for i in first.ingredients)
     reviewed_names = Counter(name_key(i.name) for i in second.ingredients)
     estimates = {
@@ -101,11 +111,11 @@ def choose_review(primary, secondary, transcript, frames, cuts):
         and i.display_amount != estimates[name_key(i.name)]
     }
     if disagreements:
-        for draft in (first, second):
+        for draft, transcript_checked in ((first, first_checked), (second, second_checked)):
             for i in draft.ingredients:
                 if name_key(i.name) in disagreements:
                     i.confidence = "low"
-            assess(draft, transcript, frames, cuts)
+            assess(draft, transcript, frames, cuts, transcript_checked=transcript_checked)
 
     # Do not reward a reviewer for simply omitting difficult content.
     if (
@@ -126,8 +136,13 @@ def choose_review(primary, secondary, transcript, frames, cuts):
 def reviewed_recipe(aws, transcript, frames, directory, duration, hint, cuts):
     settings = aws.settings
     screen(aws, "INPUT", (hint or "") + "\n" + " ".join(w.text for w in transcript.words))
+    api_key = None
+    evidence = {}
+    if settings.llm_provider == "gemini":
+        api_key = resolve_gemini_api_key(settings, aws.session)
+        evidence = extract_transcript_ingredients(aws, transcript, duration, cuts, api_key)
 
-    def generate(model_id, secondary):
+    def draft_recipe(model_id, secondary, compact):
         draft = synthesize(
             replace(settings, synthesis_model_id=model_id),
             transcript,
@@ -137,19 +152,40 @@ def reviewed_recipe(aws, transcript, frames, directory, duration, hint, cuts):
             hint,
             cuts,
             secondary=secondary,
-            gemini_api_key=(
-                resolve_gemini_api_key(settings, aws.session)
-                if settings.llm_provider == "gemini"
-                else None
-            ),
+            compact=compact,
+            gemini_api_key=api_key,
+            transcript_ingredient_names=tuple(row.name for row in evidence.values()),
         )
         raw = draft.model_dump_json(exclude_none=True)
         screen(aws, "OUTPUT", raw)
         if unsafe(raw):
             raise PolicyBlock(SAFETY_NOTE)
-        checked = validate_recipe(draft, frames, duration, transcript.languages_detected)
-        issues = assess(checked, transcript, frames, cuts)
-        return checked, issues
+        try:
+            return validate_recipe(
+                draft, frames, duration, transcript.languages_detected,
+                omit_unlinked_visuals=settings.llm_provider == "gemini",
+            )
+        except ValueError as exc:
+            if settings.llm_provider != "gemini":
+                raise
+            raise StructuredOutputException("Invalid recipe timeline.") from exc
+
+    def generate(model_id, secondary):
+        # One retry for invalid Gemini output, including citations. Keep the
+        # original evidence and never retry policy interventions.
+        try:
+            checked = draft_recipe(model_id, secondary, False)
+        except (StructuredOutputException, MaxTokensReachedException) as exc:
+            if settings.llm_provider != "gemini" or secondary:
+                raise
+            LOG.warning(
+                "Retrying Gemini recipe (%s, cause=%s)",
+                type(exc).__name__, type(exc.__cause__).__name__,
+            )
+            checked = draft_recipe(model_id, secondary, True)
+        names = frozenset(merge_transcript_ingredients(checked, evidence, frames, cuts))
+        issues = assess(checked, transcript, frames, cuts, transcript_checked=names)
+        return checked, issues, names
 
     alternate = settings.fallback_model_id
     can_review = alternate and alternate != settings.synthesis_model_id
@@ -159,7 +195,7 @@ def reviewed_recipe(aws, transcript, frames, directory, duration, hint, cuts):
         if not can_review:
             raise
         return generate(alternate, True)[0]
-    checked, issues = primary
+    checked, issues, _ = primary
     if not can_review or (
         not issues and not any(i.quantity_source == "visual" for i in checked.ingredients)
     ):
@@ -216,7 +252,18 @@ def process(aws: AwsClients, rid: str, attempt: int):
             structured_recipe=recipe.model_dump(),
             **keys,
         )
-    except (InvalidClip, SynthesisError, PolicyBlock) as exc:
+    except ModelThrottledException as exc:
+        LOG.warning("Recipe provider busy (%s)", type(exc).__name__)
+        message = "The recipe service is busy. Please try again in a few minutes."
+        advance("FAILED", message, error_message=message)
+    except (SynthesisError, StructuredOutputException, MaxTokensReachedException) as exc:
+        LOG.warning(
+            "Recipe generation failed (%s, cause=%s)",
+            type(exc).__name__, type(exc.__cause__).__name__,
+        )
+        message = "We couldn't generate a complete recipe from this video. Please try again."
+        advance("FAILED", message, error_message=message)
+    except (InvalidClip, PolicyBlock) as exc:
         advance("FAILED", str(exc)[:300], error_message=str(exc)[:300])
     except Exception as exc:
         message = "Recipe synthesis failed, please retry"

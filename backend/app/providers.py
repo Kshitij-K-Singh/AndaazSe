@@ -5,7 +5,8 @@ import os
 from threading import Lock
 
 import boto3
-from strands.types.exceptions import StructuredOutputException
+from pydantic import ValidationError
+from strands.types.exceptions import MaxTokensReachedException, StructuredOutputException
 
 from .config import Settings
 from .guardrails import PolicyBlock
@@ -22,6 +23,14 @@ _SAFETY_REASONS = {
     "IMAGE_PROHIBITED_CONTENT",
     "IMAGE_RECITATION",
 }
+
+
+async def gemini_structured(model, schema, blocks, prompt):
+    messages = [{"role": "user", "content": blocks}]
+    async for event in model.structured_output(schema, messages, prompt):
+        if "output" in event:
+            return event["output"]
+    raise StructuredOutputException("Missing Gemini structured output.")
 
 
 def parse_gemini_secret(raw: str) -> str:
@@ -105,19 +114,22 @@ def build_gemini_model(
                 "response_json_schema": output_model.model_json_schema(),
             }
             request = self._format_request(prompt, None, system_prompt, params)
-            client = self._get_client().aio
-            with _map_client_errors():
-                response = await client.models.generate_content(**request)
+            with _map_client_errors(), self._get_client() as sync_client:
+                async with sync_client.aio as client:
+                    response = await client.models.generate_content(**request)
             candidates = getattr(response, "candidates", None) or []
-            finish = str(getattr(candidates[0], "finish_reason", "") or "").upper() if candidates else ""
-            if any(reason in finish for reason in _SAFETY_REASONS):
+            finish = str(getattr(candidates[0], "finish_reason", "")).upper() if candidates else ""
+            blocked = getattr(getattr(response, "prompt_feedback", None), "block_reason", None)
+            if blocked or any(reason in finish for reason in _SAFETY_REASONS):
                 raise PolicyBlock("The content check did not clear this request.")
+            if "MAX_TOKENS" in finish:
+                raise MaxTokensReachedException("Gemini truncated the response.")
             text = getattr(response, "text", None)
             if not text:
                 raise StructuredOutputException("Gemini returned empty structured output.")
             try:
                 yield {"output": output_model.model_validate_json(text)}
-            except Exception as exc:
+            except ValidationError as exc:
                 raise StructuredOutputException("Gemini structured output failed validation.") from exc
 
     return JsonSchemaGeminiModel(

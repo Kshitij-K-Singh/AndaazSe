@@ -102,15 +102,17 @@ The [evidence checks](backend/app/evidence.py) run before indexing. They assign 
 
 | Label | What the app checked |
 | --- | --- |
-| Spoken | The parser links a number and unit to the ingredient within five seconds in the same clip, including conversational Hindi and Hinglish. It also preserves qualitative salt instructions such as “to taste”. A spoken range keeps both endpoints when scaled. |
+| Spoken | Gemini extracts ingredients and amounts from a text-only transcript pass. The worker checks verbatim quotes against timestamped words. It checks recognized measurements directly and requires agreement from the video draft for other phrasing. The local parser can also verify known phrases and preserve qualitative salt instructions such as “to taste”. A spoken range keeps both endpoints when scaled. |
 | Visual est. | The model supplied a visual explanation, a nearby frame in the same clip and at least medium confidence. The estimate remains provisional. |
 | Audio estimate | A second transcription recovered a unit for a number tied to this ingredient. The cook can correct it. |
 | Your amount | The cook entered the quantity for this browser. |
 | Confirm amount | The amount is missing, disputed, low confidence or unsupported. The server removes the numeric value before scaling and the cook can jump to the video. |
 
-The checks recognize a limited English, Hindi and Hinglish vocabulary. They can miss paraphrases and unsupported units. The visual check verifies evidence references. It cannot measure volume from pixels. Confidence labels are rules of thumb, not measured probabilities.
+The local parser uses a limited English, Hindi and Hinglish vocabulary. The AI pass can extract ingredients beyond that vocabulary, and its interpretation can still be wrong. The quote and timestamp let you check it against the video. The visual check verifies evidence references. It cannot measure volume from pixels. Confidence labels are rules of thumb, not measured probabilities.
 
-The [worker](backend/app/pipeline/orchestrator.py) keeps the primary model's strict JSON retry. An optional secondary model gets one additional extraction attempt after an eligible failure, low confidence, unsupported measurements or visual estimates. It reads the original evidence independently. Different visual amounts trigger confirmation. A failed second attempt preserves a validated first draft if available. A policy block stops processing even if a fallback is configured.
+The [worker](backend/app/pipeline/orchestrator.py) makes one text-only Gemini request for ingredients, followed by the recipe request with transcript and frames. If the text-only request times out or fails, the worker continues using the recipe draft and local parser. It omits optional visual claims without a frame within three seconds and keeps the spoken ingredient evidence. Each step still needs a matching frame. If the recipe response is incomplete, malformed or fails timeline validation, the worker asks once for a shorter recipe using the same schema and evidence. Bedrock retries once with a strict JSON prompt after a structured output failure.
+
+An optional secondary model gets one additional extraction attempt after an eligible failure, low confidence, unsupported measurements or visual estimates. It reads the original evidence independently. Different visual amounts trigger confirmation. A failed second attempt preserves a validated first draft if available. A policy block stops processing even if a fallback is configured.
 
 The [Copilot](backend/app/copilot/copilot_agent.py) withholds uncited recipe answers, filters citation pairs and checks timer lengths against cited steps. It renders scaling and substitution tool results directly. A secondary model can retry model failures or rejected citations if the first attempt took at most 12 seconds. Each model attempt can include several tool calls and SDK retries. This limits retry paths but does not cap spending.
 

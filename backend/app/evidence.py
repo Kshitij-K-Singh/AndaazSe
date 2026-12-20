@@ -3,6 +3,7 @@
 import re
 import unicodedata
 from bisect import bisect_right
+from collections import Counter
 from typing import NamedTuple
 
 from .pipeline.cue_sampler import Transcript
@@ -10,7 +11,7 @@ from .schemas import FrameManifestEntry, StructuredRecipe
 
 UNITS = {
     "tbsp": "tbsp|tbsps|tablespoons?|बड़े चम्मच|बड़ा चम्मच|bad[ae] cham{1,2}ach",
-    "tsp": "tsp|tsps|teaspoons?|छोटे चम्मच|छोटा चम्मच|chh?ot[ae] cham{1,2}ach",
+    "tsp": "tsp|tsps|teaspoons?|छोटे चम्मच|छोटा चम्मच|छोटी चम्मच|chh?ot[aei] cham{1,2}ach",
     "kg": "kg|kgs|kilograms?|kilos?|किलोग्राम|किलो",
     "g": "g|gm|gms|grams?|ग्राम",
     "ml": "ml|millilit(?:er|re)s?|एमएल|एम एल|मिलीलीटर|मिली लीटर",
@@ -19,24 +20,30 @@ UNITS = {
     "handful": "handfuls?|मुट्ठी|मुट्ठियाँ|mutthi",
     "glass": "glasses|glass|ग्लास|गिलास|gilas",
     "bowl": "bowls?|कटोरी|katori",
-    "piece": "pieces?|pcs?|नग",
+    "piece": "pieces?|pcs?|pods?|नग",
     "paav": "पाव|paav",
     "pinch": "pinch(?:es)?|चुटकी",
 }
 NAMES = {
-    "carrot": "carrot carrots gajar गाजर",
-    "sugar": "sugar चीनी cheeni chini शक्कर shakkar",
-    "milk": "milk दूध doodh dudh",
-    "ghee": "ghee घी ghi",
-    "almond": "almond almonds badam बादाम",
-    "cashew": "cashew cashews kaju काजू",
-    "salt": "salt namak नमक",
-    "flour": "flour atta आटा",
-    "rice": "rice chawal चावल",
-    "water": "water pani paani पानी",
-    "turmeric": "turmeric haldi हल्दी",
-    "cumin": "cumin jeera जीरा",
-    "oil": "oil tel तेल",
+    "carrot": ("carrot", "carrots", "gajar", "गाजर"),
+    "sugar": ("sugar", "चीनी", "cheeni", "chini", "शक्कर", "shakkar"),
+    "milk": ("milk", "दूध", "doodh", "dudh"),
+    "ghee": ("ghee", "घी", "ghi"),
+    "almond": ("almond", "almonds", "badam", "बादाम"),
+    "cashew": ("cashew", "cashews", "kaju", "काजू"),
+    "salt": ("salt", "namak", "नमक"),
+    "flour": ("flour", "atta", "आटा"),
+    "maida": ("maida", "मैदा", "मैदे", "all purpose flour", "all-purpose flour"),
+    "rice": ("rice", "chawal", "चावल"),
+    "water": ("water", "pani", "paani", "पानी"),
+    "turmeric": ("turmeric", "haldi", "हल्दी"),
+    "cumin": ("cumin", "jeera", "जीरा"),
+    "oil": ("oil", "tel", "तेल"),
+    "khoya": ("khoya", "khoa", "mawa", "खोया", "मावा"),
+    "paneer": ("paneer", "पनीर"),
+    "cardamom": ("cardamom", "cardamom pods", "इलायची", "इलाइची", "इलाइचियाँ", "elaichi"),
+    "cardamom powder": ("cardamom powder", "इलायची का पाउडर", "इलाइची का पाउडर"),
+    "baking powder": ("baking powder", "बेकिंग पाउडर"),
 }
 NUMBERS = {
     "one": 1,
@@ -56,7 +63,12 @@ NUMBERS = {
     "aadha": 0.5,
     "aadhi": 0.5,
     "quarter": 0.25,
+    "एक चौथाई": 0.25,
+    "दो चौथाई": 0.5,
+    "तीन चौथाई": 0.75,
     "चौथाई": 0.25,
+    "एक तिहाई": 1 / 3,
+    "दो तिहाई": 2 / 3,
     "पौना": 0.75,
     "पौनी": 0.75,
     "pauna": 0.75,
@@ -84,17 +96,22 @@ for whole, word in enumerate(("एक", "दो", "तीन", "चार", "प
         NUMBERS[f"{prefix} {word}"] = whole + offset
         NUMBERS[f"{prefix} {whole}"] = whole + offset
 NUMBER = r"(?:\d+(?:\.\d+)?(?:/\d+)?|" + "|".join(sorted(NUMBERS, key=len, reverse=True)) + ")"
+# A spoken count can omit the unit when it names a whole cardamom pod.
+# Keep the ingredient outside the match so replacing the amount preserves the noun.
+COUNTED_CARDAMOM = (
+    r"(?:कटी हुई )?(?:इलायची|इलाइची|इलाइचियाँ)(?!\w| (?:का )?पाउडर)"
+)
 MEASURE = re.compile(
-    rf"(?<![\w./])({NUMBER})(?:\s*(?:–|-|to|से|se)\s*({NUMBER}))?\s*("
+    rf"(?<![\w./])({NUMBER})(?:\s*(?:–|-|to|से|se)\s*({NUMBER}))?\s*((?:"
     + "|".join(UNITS.values())
-    + r")(?!\w)",
+    + rf")(?!\w)|(?= {COUNTED_CARDAMOM}))",
     re.I,
 )
 
 
 def name_key(name: str) -> str:
-    name = name.strip().casefold()
-    return next((k for k, v in NAMES.items() if name in v.split()), name)
+    name = normalized(name)
+    return next((key for key, aliases in NAMES.items() if name in aliases), name)
 
 
 def unit_key(unit: str | None) -> str | None:
@@ -117,7 +134,7 @@ def number(value):
 
 def amount(match):
     lo, hi, u = match.groups()
-    return canonical(number(lo), number(hi) if hi else None, unit_key(u))
+    return canonical(number(lo), number(hi) if hi else None, unit_key(u) if u else "piece")
 
 
 def canonical(lo, hi, unit):
@@ -137,7 +154,7 @@ def display(a: Amount):
 # Permit specific conversational links only. A free word window risks assigning
 # the next ingredient's amount to the preceding one.
 LINK = (
-    r"(?:(?:(?:मैंने|हमने|मैंने यहाँ|हमने यहाँ|maine|humne) )?"
+    r"(?:(?:हमें|hamein|humein) |(?:(?:मैंने|हमने|मैंने यहाँ|हमने यहाँ|maine|humne) )?"
     r"(?:लिया|ली|लिए|लिये|डाला|डाली|लेंगे|liya|li|liye|dala|dali|lenge)"
     r"(?: (?:है|हैं|hai|hain))?[ ,:]+)?"
 )
@@ -151,9 +168,10 @@ NEGATION = re.compile(r"^[ ,:]*(?:नहीं|नही|nahi|nahin|instead|not)
 
 
 def linked_names(match, extra=""):
+    if match.re is MEASURE and not match[3]:
+        return {"cardamom"}
     before = match.string[: match.start()].casefold()
     after = match.string[match.end() :].casefold()
-    names = set()
     # In an unpunctuated list, the noun in "2 tbsp ghee 200 g sugar"
     # already belongs to the preceding amount. Exclude it from the next one.
     if match.re in (MEASURE, SPOON):
@@ -163,14 +181,26 @@ def linked_names(match, extra=""):
             and name_key(before[preceding[-1].end() :].strip(" ,:").removeprefix("of ")) in NAMES
         ):
             before = ""
-    aliases = NAMES if not extra or extra in NAMES else {**NAMES, extra: extra}
+    aliases = NAMES if not extra or extra in NAMES else {**NAMES, extra: (extra,)}
+    before_names = {}
+    after_names = {}
     for key, words in aliases.items():
-        variants = "|".join(map(re.escape, words.split() if key in NAMES else [words]))
-        if re.search(rf"(?<!\w)(?:{variants})[ ,:]+{LINK}{EQUIVALENT}$", before) or re.match(
-            rf"[ ,:]*(?:of |का |की |के )?(?:{variants})(?!\w| (?:का|की|के) [^ ]+ बनाने)", after
-        ):
-            names.add(key)
-    return names
+        variants = "|".join(map(re.escape, sorted(words, key=len, reverse=True)))
+        preceding = re.search(rf"(?<!\w)({variants})[ ,:]+{LINK}{EQUIVALENT}$", before)
+        if preceding:
+            before_names[key] = len(preceding[1])
+        following = re.match(
+            rf"[ ,:]*(?:ही |of |का |की |के )?(?:{variants})(?!\w| (?:का|की|के) [^ ]+ बनाने)", after
+        )
+        if following:
+            after_names[key] = following.end()
+    # "cardamom powder" is distinct from "cardamom", and "all purpose flour"
+    # is distinct from "flour" when the complete name is available.
+    def longest_names(matches):
+        longest = max(matches.values(), default=0)
+        return {key for key, length in matches.items() if length == longest}
+
+    return longest_names(before_names) | longest_names(after_names)
 
 
 def normalized(speech):
@@ -185,6 +215,8 @@ def spoken_amounts(name, speech):
         if key not in (linked := linked_names(m, key)):
             continue
         suffix = text[m.end() :]
+        if not m[3]:
+            suffix = re.sub(rf"^ {COUNTED_CARDAMOM}", "", suffix, count=1)
         if len(linked) != 1 or NEGATION.match(suffix):
             return set()
         # "one glass, i.e. 300 ml" gives a more precise equivalent. An
@@ -250,15 +282,21 @@ def assess(
     transcript: Transcript,
     frames: list[FrameManifestEntry],
     cuts: list[float],
+    *,
+    transcript_checked: frozenset[str] = frozenset(),
 ) -> int:
     """Annotate a validated copy and return the count of unresolved items."""
     times = {f.frame_id: f.timestamp_sec for f in frames}
+    name_counts = Counter(name_key(item.name) for item in recipe.ingredients)
 
     def clip(t):
         return bisect_right(cuts, t)
 
     issues = 0
     for i in recipe.ingredients:
+        if name_key(i.name) in transcript_checked:
+            issues += i.quantity_source == "unknown"
+            continue
         speech = " ".join(
             w.text
             for w in transcript.words
@@ -276,6 +314,14 @@ def assess(
             )
             else None
         )
+        # Recover a missing model quantity from a single direct transcript match.
+        # A conflicting model amount or duplicated ingredient still needs review.
+        if i.estimated_quantity is None and name_counts[name_key(i.name)] == 1 and len(spoken) == 1:
+            (value,) = spoken
+            if 0 < value.low <= 100000 and (
+                value.high is None or value.low < value.high <= 100000
+            ):
+                candidate = value
         i.spoon_count = i.spoon_max = i.suggested_ml = None
         ml_hint = millilitre_hint(i.name, speech) if not spoken else None
         if candidate and spoken == {candidate}:
@@ -343,7 +389,8 @@ def assess(
 
     for i in recipe.ingredients:
         i.visual_evidence = scrub(i.visual_evidence)
-        i.original_phrase = scrub(i.original_phrase)
+        if name_key(i.name) not in transcript_checked:
+            i.original_phrase = scrub(i.original_phrase)
     for step in recipe.steps:
         step.title = scrub(step.title)
         step.timer_label = scrub(step.timer_label)

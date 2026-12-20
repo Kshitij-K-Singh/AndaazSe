@@ -109,7 +109,7 @@ def step_amounts(recipe, scaled):
             if row["quantity_source"] not in ("confirmed", "audio"):
                 continue
             key = name_key(row["name"])
-            aliases = NAMES[key].split() if key in NAMES else [key]
+            aliases = NAMES.get(key, (key,))
             if key in keys or any(
                 re.search(rf"(?<!\w){re.escape(n)}(?!\w)", text) for n in aliases
             ):

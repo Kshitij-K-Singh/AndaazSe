@@ -9,7 +9,7 @@ from unittest.mock import Mock
 
 import numpy as np
 import pytest
-from strands.types.exceptions import StructuredOutputException
+from strands.types.exceptions import ModelThrottledException, StructuredOutputException
 
 from app import worker_main
 from app.aws_clients import MAX_BYTES
@@ -164,6 +164,25 @@ def test_json_retry_once(aws, monkeypatch, tmp_path, success):
     assert agent.call_count == 2
     assert agent.call_args_list[0].kwargs["structured_output_model"] is StructuredRecipe
     assert "strict JSON" in agent.call_args_list[1].args[0][-1]["text"]
+
+
+@pytest.mark.parametrize(
+    "failure,detail",
+    [(StructuredOutputException, "complete recipe"), (ModelThrottledException, "busy")],
+)
+def test_exhausted_synthesis_shows_safe_message(aws, monkeypatch, caplog, failure, detail):
+    rid = upload(aws)
+    aws.start_processing(rid, "owner")
+    result = (Transcript([], [], []), 513.36, [], None)
+    monkeypatch.setattr(orchestrator, "extract", Mock(return_value=result))
+    error = failure("private model response")
+    monkeypatch.setattr(orchestrator, "reviewed_recipe", Mock(side_effect=error))
+    worker_main.handler(event(rid), None)
+    row = aws.get_recipe(rid)
+    assert row["status"] == "FAILED"
+    assert detail in row["error_message"] == row["status_detail"]
+    assert failure.__name__ in caplog.text
+    assert "private model response" not in caplog.text
 
 
 @pytest.mark.parametrize("reason", ["Video too long", "Couldn't understand the audio"])

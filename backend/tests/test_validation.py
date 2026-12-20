@@ -44,6 +44,26 @@ def test_reject_frame_outside_snap_window(recipe, manifest):
         validate_recipe(recipe, manifest, 20, [])
 
 
+def test_omit_unlinked_visuals_keeps_speech_and_requires_step_frames(recipe, manifest):
+    row = recipe.ingredients[0]
+    row.timestamp_sec = 10
+    row.frame_id = "f_1000"
+    row.visual_evidence = "A spoon"
+    recipe.vague_cue_resolutions[0].timestamp_sec = 10
+    recipe.steps[1].sensory_checkpoint.timestamp_sec = 10
+    checked = validate_recipe(recipe, manifest, 20, [], omit_unlinked_visuals=True)
+    ingredient = checked.ingredients[0]
+    assert ingredient.original_phrase == row.original_phrase
+    assert ingredient.timestamp_sec == 10 and ingredient.frame_id is None
+    assert ingredient.confidence == "low" and ingredient.visual_evidence is None
+    assert not checked.vague_cue_resolutions
+    assert checked.steps[1].sensory_checkpoint is None
+    assert recipe.steps[1].sensory_checkpoint is not None
+    recipe.steps[1].start_sec, recipe.steps[1].end_sec = 9, 11
+    with pytest.raises(ValueError, match="No matching frame"):
+        validate_recipe(recipe, manifest, 20, [], omit_unlinked_visuals=True)
+
+
 @pytest.mark.parametrize("field", ["ingredient", "cue", "checkpoint", "frame", "start", "end"])
 def test_reject_out_of_range_time(recipe, manifest, field):
     if field == "start":

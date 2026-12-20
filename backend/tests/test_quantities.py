@@ -61,6 +61,47 @@ def test_unreliable_word_order(phrase):
     assert not spoken_amounts("sugar", phrase)
 
 
+@pytest.mark.parametrize(
+    "ingredient,phrase,expected",
+    [
+        ("Water", "तीन कप चीनी है तो पानी हमें दो कप इस्तेमाल करना है", Amount(2, None, "cup")),
+        ("Cardamom", "2 से 3 कटी हुई इलायची और थोड़ा सा केसर", Amount(2, 3, "piece")),
+        ("Khoya", "250 ग्राम खोया ले लेंगे खोया में हम डाल देंगे 100g पनीर", Amount(250, None, "g")),
+        ("Paneer", "250 ग्राम खोया ले लेंगे खोया में हम डाल देंगे 100g पनीर", Amount(100, None, "g")),
+        ("All Purpose Flour", "पहले दो चम्मच मैदा कुल एक चौथाई कप मैदे का इस्तेमाल", Amount(0.25, None, "cup")),
+        ("Maida", "तीन चौथाई कप मैदा", Amount(0.75, None, "cup")),
+        ("Baking Powder", "एक तिहाई छोटी चम्मच ही बेकिंग पाउडर डाला है", Amount(1 / 3, None, "tsp")),
+    ],
+)
+def test_explicit_amount_recovers_missing_draft_quantity(recipe, manifest, ingredient, phrase, expected):
+    row = recipe.ingredients[0]
+    row.name = ingredient
+    assert row.estimated_quantity is None
+    assess(recipe, words(phrase), manifest, [0])
+    assert Amount(row.estimated_quantity, row.quantity_max, row.unit) == expected
+    assert row.quantity_source == "spoken"
+
+
+@pytest.mark.parametrize(
+    "ingredient,phrase",
+    [
+        ("Saffron", "2 से 3 कटी हुई इलायची और थोड़ा सा केसर"),
+        ("Cardamom Powder", "2 से 3 कटी हुई इलायची और इलाइची का पाउडर"),
+        ("Cardamom Powder", "2 इलायची का पाउडर"),
+        ("Cardamom", "एक छोटी चम्मच इलायची का पाउडर"),
+        ("Cardamom", "2 कटी हुई इलायची नहीं"),
+        ("Baking Powder", "चुटकी भर बेकिंग सोदा"),
+        ("Water", "पानी हमें दो कप पानी हमें तीन कप"),
+    ],
+)
+def test_missing_draft_quantity_stays_unknown_with_no_unique_match(recipe, manifest, ingredient, phrase):
+    row = recipe.ingredients[0]
+    row.name = ingredient
+    assess(recipe, words(phrase), manifest, [0])
+    assert row.quantity_source == "unknown"
+    assert row.estimated_quantity is None
+
+
 def test_unspecified_spoon_count_is_not_a_unit(recipe, manifest):
     i = recipe.ingredients[0]
     i.unit = "tbsp"

@@ -14,6 +14,8 @@ def validate_recipe(
     frame_manifest: Sequence[FrameManifestEntry],
     duration_sec: float,
     languages_detected: Sequence[str],
+    *,
+    omit_unlinked_visuals: bool = False,
 ) -> StructuredRecipe:
     """Return a validated copy, or raise ValueError without changing the input."""
     if not math.isfinite(duration_sec) or duration_sec <= 0:
@@ -52,6 +54,26 @@ def validate_recipe(
 
     checked = recipe.model_copy(deep=True)
     checked.languages_detected = list(languages_detected)
+    if omit_unlinked_visuals:
+        # Speech can identify an ingredient in a gap between sampled frames.
+        # Drop unsupported visual claims instead of moving them to a distant shot.
+        def has_frame(timestamp: float) -> bool:
+            check_time(timestamp)
+            return any(abs(t - timestamp) <= 3 for t in frames.values())
+
+        for ingredient in checked.ingredients:
+            if ingredient.frame_id is not None and not has_frame(ingredient.timestamp_sec):
+                ingredient.frame_id = None
+                ingredient.visual_evidence = None
+                ingredient.confidence = "low"
+        checked.vague_cue_resolutions = [
+            cue for cue in checked.vague_cue_resolutions if has_frame(cue.timestamp_sec)
+        ]
+        for step in checked.steps:
+            checkpoint = step.sensory_checkpoint
+            if checkpoint and not has_frame(checkpoint.timestamp_sec):
+                step.sensory_checkpoint = None
+
     count = len(checked.ingredients) + len(checked.vague_cue_resolutions) + len(checked.steps)
     for ingredient in checked.ingredients:
         if ingredient.frame_id is None:

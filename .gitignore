@@ -4,6 +4,7 @@
 /gajarkahalwa*
 *.mp4
 *.webm
+/gulabjamun.mp4
 
 # Python and developer tooling
 .venv/
