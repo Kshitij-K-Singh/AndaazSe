@@ -1,5 +1,7 @@
 # Andaaz Se
 
+See [Architecture](ARCHITECTURE.md) for the system diagram and the path from upload to the cooking studio.
+
 Andaaz Se links spoken cooking cues to video frames. This repository includes the web app, ingestion pipeline, Copilot and ingredient verification tools. The offline tests run without AWS credentials.
 
 ## Run the web app locally
